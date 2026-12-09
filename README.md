@@ -3,7 +3,7 @@
 > A Feishu-native research reproduction duty agent built with LangGraph, FastAPI,
 > SQLite and a trusted local execution gateway.
 
-科研复现值班号：从飞书或 Web 提交公开论文代码，使用 LangGraph 编排复现流程，在受控本地执行器中运行代码，并将论文指标、运行日志、失败归因和人工接管记录整理为可审计的复现报告。
+科研复刻Agent：从飞书或 Web 提交公开论文代码，使用 LangGraph 编排复现流程，在受控本地执行器中运行代码，并将论文指标、运行日志、失败归因和人工接管记录整理为可审计的复现报告。
 
 当前仓库是课题组内部试用版，已经验证飞书 OAuth、机器人文本消息、Card 2.0、
 DeepSeek 调用、容器运行、真实 GitHub 仓库复刻、多指标评估和重启持久化。
@@ -11,7 +11,7 @@ DeepSeek 调用、容器运行、真实 GitHub 仓库复刻、多指标评估和
 ## 当前能力
 
 - 飞书自建应用机器人接入，支持消息事件和结果通知。
-- 飞书应用名称为“科研复现值班号”，支持启动主动引导和 `/help`。
+- 飞书应用名称为“科研复刻Agent”，支持启动主动引导和 `/help`。
 - LangGraph 有状态流程，包含计划、人工确认、准备、执行、评估、诊断和报告节点。
 - LangChain `ChatOpenAI` 适配 DeepSeek，未配置 Key 时自动使用规则回退。
 - SQLite 任务库与 LangGraph SQLite checkpointer。

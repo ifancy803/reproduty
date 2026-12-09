@@ -249,7 +249,7 @@ def result_card(settings: Settings, task: dict[str, Any]) -> dict[str, Any]:
         {
             "tag": "markdown",
             "content": (
-                f"<font color='grey'>任务 {task['id']} · 报告由科研复现值班号自动生成，"
+                f"<font color='grey'>任务 {task['id']} · 报告由科研复刻Agent自动生成，"
                 "仅基于本次执行证据，不替代作者确认或完整科研评审。</font>"
             ),
             "text_size": "notation",
@@ -378,10 +378,10 @@ def guide_card(settings: Settings) -> dict[str, Any]:
         "config": {
             "update_multi": True,
             "width_mode": "default",
-            "summary": {"content": "科研复现值班号使用引导"},
+            "summary": {"content": "科研复刻Agent使用引导"},
         },
         "header": _header(
-            "科研复现值班号",
+            "科研复刻Agent",
             "在本会话里完成提交、跟踪与验收",
             "blue",
             ("使用引导", "blue"),

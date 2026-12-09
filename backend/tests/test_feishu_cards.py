@@ -32,7 +32,7 @@ def test_guide_card_contains_demo_instructions(test_settings):
     )
     assert "/demo success" in content
     assert "/demo time-series-forecasting" in content
-    assert card["header"]["title"]["content"] == "科研复现值班号"
+    assert card["header"]["title"]["content"] == "科研复刻Agent"
     assert "open_url" not in str(card)
 
 
