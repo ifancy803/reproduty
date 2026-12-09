@@ -24,20 +24,16 @@ set -a
 source .env.production
 set +a
 
-# 清掉可能残留的旧进程
-pkill -f 'uvicorn app\.main:app' 2>/dev/null || true
-sleep 1
-
 # setsid 让服务脱离当前 SSH 会话，避免会话断开时被回收
 setsid .venv/bin/uvicorn app.main:app \
   --app-dir backend \
   --host "${REPRODUTY_HOST:-0.0.0.0}" \
   --port "${REPRODUTY_PORT:-8787}" \
   </dev/null > data/reproduty.log 2>&1 &
+PID="$!"
 
 sleep 3
-PID="$(pgrep -f 'uvicorn app\.main:app' | head -1 || true)"
-if [[ -z "$PID" ]]; then
+if ! kill -0 "$PID" 2>/dev/null; then
   printf 'ReproDuty 启动失败\n' >&2
   tail -n 80 data/reproduty.log >&2 || true
   exit 1

@@ -109,6 +109,7 @@ export interface AuthUser {
   name: string;
   avatar_url: string;
   tenant_key: string;
+  role?: "admin" | "member";
 }
 
 export interface AuthState {

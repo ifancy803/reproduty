@@ -18,6 +18,7 @@ from .fixtures import FIXTURES
 from .graph import ReproGraph
 from .llm import get_llm
 from .models import ActionNote, FeishuInbound, TaskCreate
+from .permissions import can_view_task, is_admin_open_id, role_for_open_id
 from .proactive import send_startup_guide_if_due
 from .reporting import render_report
 from .service import (
@@ -127,6 +128,33 @@ def _service_call(function, *args, **kwargs):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def _auth_user(request: Request) -> AuthUser:
+    user = getattr(request.state, "auth_user", None)
+    if user is None:
+        raise HTTPException(status_code=401, detail="请先登录")
+    return user
+
+
+def _is_admin(user: AuthUser) -> bool:
+    return is_admin_open_id(settings, user.open_id)
+
+
+def _require_task_access(
+    request: Request,
+    task_id: str,
+    *,
+    admin_only: bool = False,
+) -> dict:
+    user = _auth_user(request)
+    admin = _is_admin(user)
+    if admin_only and not admin:
+        raise HTTPException(status_code=403, detail="该操作需要管理员权限")
+    task = _service_call(get_task, settings, task_id)
+    if not can_view_task(task, user.open_id, admin=admin):
+        raise HTTPException(status_code=403, detail="无权访问该任务")
+    return task
+
+
 @app.get("/api/health")
 def health():
     llm = get_llm(settings)
@@ -143,10 +171,13 @@ def health():
 @app.get("/api/auth/me")
 def auth_me(request: Request):
     user = getattr(request.state, "auth_user", None)
+    user_data = user.as_dict() if user else None
+    if user_data is not None:
+        user_data["role"] = role_for_open_id(settings, user.open_id)
     return {
         "authenticated": True,
         "auth_mode": settings.auth_mode,
-        "user": user.as_dict() if user else None,
+        "user": user_data,
     }
 
 
@@ -202,38 +233,54 @@ async def create_new_task(payload: TaskCreate, request: Request):
 
 
 @app.get("/api/tasks")
-def get_tasks(limit: int = 100):
-    return list_tasks(settings, max(1, min(limit, 500)))
+def get_tasks(request: Request, limit: int = 100):
+    user = _auth_user(request)
+    admin = _is_admin(user)
+    return list_tasks(
+        settings,
+        max(1, min(limit, 500)),
+        created_by_open_id=None if admin else user.open_id,
+    )
 
 
 @app.get("/api/tasks/{task_id}")
-def get_task_detail(task_id: str):
-    return _service_call(get_task, settings, task_id)
+def get_task_detail(request: Request, task_id: str):
+    return _require_task_access(request, task_id)
 
 
 @app.post("/api/tasks/{task_id}/confirm")
-def confirm(task_id: str):
+def confirm(request: Request, task_id: str):
+    _require_task_access(request, task_id)
     return _service_call(confirm_task, settings, task_id)
 
 
 @app.post("/api/tasks/{task_id}/retry")
-def retry(task_id: str, note: ActionNote):
+def retry(request: Request, task_id: str, note: ActionNote):
+    _require_task_access(request, task_id, admin_only=True)
     return _service_call(retry_task, settings, task_id, note)
 
 
 @app.post("/api/tasks/{task_id}/cancel")
-def cancel(task_id: str, note: ActionNote):
+def cancel(request: Request, task_id: str, note: ActionNote):
+    _require_task_access(request, task_id)
     return _service_call(cancel_task, settings, task_id, note)
 
 
 @app.post("/api/tasks/{task_id}/escalate")
-def escalate(task_id: str, note: ActionNote):
+def escalate(request: Request, task_id: str, note: ActionNote):
+    _require_task_access(request, task_id, admin_only=True)
     return _service_call(escalate_task, settings, task_id, note)
 
 
 @app.get("/api/runs/{run_id}/logs")
-def run_logs(run_id: str):
-    task_rows = list_tasks(settings, 500)
+def run_logs(request: Request, run_id: str):
+    user = _auth_user(request)
+    admin = _is_admin(user)
+    task_rows = list_tasks(
+        settings,
+        500,
+        created_by_open_id=None if admin else user.open_id,
+    )
     for task in task_rows:
         detail = get_task(settings, task["id"])
         for run in detail["runs"]:
@@ -247,14 +294,19 @@ def run_logs(run_id: str):
 
 
 @app.get("/api/tasks/{task_id}/report", response_class=PlainTextResponse)
-def task_report(task_id: str):
-    task = _service_call(get_task, settings, task_id)
+def task_report(request: Request, task_id: str):
+    task = _require_task_access(request, task_id)
     return render_report(task)
 
 
 @app.get("/api/metrics/overview")
-def metrics_overview():
-    return overview(settings)
+def metrics_overview(request: Request):
+    user = _auth_user(request)
+    admin = _is_admin(user)
+    return overview(
+        settings,
+        created_by_open_id=None if admin else user.open_id,
+    )
 
 
 @app.post("/api/feishu/inbound")

@@ -19,6 +19,8 @@ DeepSeek 调用、容器运行、真实 GitHub 仓库复刻、多指标评估和
 - 6 个确定性演示场景，覆盖通用流程、CV 和多指标时间序列；产品本身不限定学科。
 - Web 工作台：总览、任务创建、执行轨迹、日志、指标对比、报告下载。
 - 支持本机模式、共享令牌模式和强制飞书租户登录模式。
+- 飞书会话按角色隔离：成员只能查看本人在当前会话的任务，管理员可查看当前会话全部任务。
+- Web 管理员可查看全局任务；管理员由 `REPRODUTY_ADMIN_OPEN_IDS` 配置。
 
 ## 技术结构
 
@@ -131,6 +133,12 @@ Copy-Item .env.production.example .env.production
 
 在 `.env.production` 中填写飞书应用凭证、租户 Key、内部 HTTPS 地址、
 DeepSeek Key 和会话密钥。会话密钥可这样生成：
+
+管理员飞书 Open ID 使用逗号分隔：
+
+```dotenv
+REPRODUTY_ADMIN_OPEN_IDS=ou_admin_1,ou_admin_2
+```
 
 ```powershell
 .\.venv312\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"

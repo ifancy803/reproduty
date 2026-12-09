@@ -8,8 +8,8 @@ import urllib.request
 
 BASE = "http://127.0.0.1:8787"
 TOKEN = os.environ["REPRODUTY_ACCESS_TOKEN"]
-CHAT = "oc_be157a0c4d10bd8e08bd73070dda2539"
-SENDER = "ou_835469d32aefad47857260542ff8c583"
+CHAT = os.environ["REPRODUTY_TEST_CHAT_ID"]
+SENDER = os.environ["REPRODUTY_TEST_SENDER_OPEN_ID"]
 CMD = (
     '/repro https://gitee.com/oschina/git-osc metrics=accuracy:0.95 '
     'cmd={python} -c "print(\'accuracy=0.95\')" timeout=180'

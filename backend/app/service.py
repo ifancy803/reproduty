@@ -239,42 +239,98 @@ def get_task(settings: Settings, task_id: str) -> dict[str, Any]:
         return task
 
 
-def list_tasks(settings: Settings, limit: int = 100) -> list[dict[str, Any]]:
+def _task_visibility(
+    *,
+    chat_id: str | None = None,
+    created_by_open_id: str | None = None,
+) -> tuple[str, list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if chat_id:
+        clauses.append("feishu_chat_id = ?")
+        params.append(chat_id)
+    if created_by_open_id:
+        clauses.append("created_by_open_id = ?")
+        params.append(created_by_open_id)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where, params
+
+
+def list_tasks(
+    settings: Settings,
+    limit: int = 100,
+    *,
+    chat_id: str | None = None,
+    created_by_open_id: str | None = None,
+) -> list[dict[str, Any]]:
+    where, params = _task_visibility(
+        chat_id=chat_id,
+        created_by_open_id=created_by_open_id,
+    )
     with connect(settings.db_path) as connection:
         rows = connection.execute(
-            "SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)
+            f"SELECT * FROM tasks{where} ORDER BY created_at DESC LIMIT ?",
+            (*params, limit),
         ).fetchall()
         return [_row_to_task(row) for row in rows]
 
 
-def overview(settings: Settings) -> dict[str, Any]:
+def overview(
+    settings: Settings,
+    *,
+    chat_id: str | None = None,
+    created_by_open_id: str | None = None,
+) -> dict[str, Any]:
+    where, params = _task_visibility(
+        chat_id=chat_id,
+        created_by_open_id=created_by_open_id,
+    )
+    task_where = (
+        where.replace("feishu_chat_id", "t.feishu_chat_id").replace(
+            "created_by_open_id", "t.created_by_open_id"
+        )
+        if where
+        else ""
+    )
     with connect(settings.db_path) as connection:
         counts = {
             row["status"]: row["count"]
             for row in connection.execute(
-                "SELECT status, COUNT(*) AS count FROM tasks GROUP BY status"
+                f"SELECT status, COUNT(*) AS count FROM tasks{where} GROUP BY status",
+                params,
             ).fetchall()
         }
         total = sum(counts.values())
         failures = [
             dict(row)
             for row in connection.execute(
-                """
+                f"""
                 SELECT failure_category, COUNT(*) AS count
-                FROM runs
-                WHERE failure_category IS NOT NULL AND failure_category != ''
+                FROM runs r
+                JOIN tasks t ON t.id = r.task_id
+                WHERE r.failure_category IS NOT NULL AND r.failure_category != ''
+                {('AND ' + task_where.removeprefix(' WHERE ')) if task_where else ''}
                 GROUP BY failure_category
                 ORDER BY count DESC
-                """
+                """,
+                params,
             ).fetchall()
         ]
         avg = connection.execute(
-            "SELECT AVG(duration_seconds) AS value FROM runs WHERE duration_seconds IS NOT NULL"
+            f"""
+            SELECT AVG(r.duration_seconds) AS value
+            FROM runs r
+            JOIN tasks t ON t.id = r.task_id
+            WHERE r.duration_seconds IS NOT NULL
+            {('AND ' + task_where.removeprefix(' WHERE ')) if task_where else ''}
+            """,
+            params,
         ).fetchone()["value"]
         recent = [
             _row_to_task(row)
             for row in connection.execute(
-                "SELECT * FROM tasks ORDER BY created_at DESC LIMIT 6"
+                f"SELECT * FROM tasks{where} ORDER BY created_at DESC LIMIT 6",
+                params,
             ).fetchall()
         ]
         return {

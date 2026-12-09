@@ -102,7 +102,7 @@ class ReproWorker:
                 await LarkCli(self.settings.lark_cli).send_card(
                     chat_id,
                     progress_card_json(self.settings, detail, elapsed),
-                    f"progress-{detail['id'][-8:]}-{status.lower()}",
+                    f"progress-{detail['id'][-8:]}-{run_id[-8:]}-{status.lower()}",
                 )
             except FeishuError:
                 # 进度推送失败不影响复现本身

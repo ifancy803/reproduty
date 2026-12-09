@@ -48,3 +48,16 @@
 - 本容器 `git clone https://github.com/...` 不可用（HTTP/2 framing error / GnuTLS 中断 / 直接挂死），
   但 `curl https://github.com`、`codeload.github.com` 正常；`gitee.com` 的 git 访问正常。
 - `/repro` 已用 `https://gitee.com/oschina/git-osc` 验证通过（clone → checkout → 执行 → 指标 → 报告卡）。
+
+## 2026-12-09 PR review fixes
+
+- 新增 `REPRODUTY_ADMIN_OPEN_IDS`：管理员身份由部署环境配置，不在源码中保存个人 Open ID。
+- `/status` 和 `/report` 只查询当前飞书会话；普通成员进一步限制为本人任务，
+  管理员可查看当前会话全部任务。
+- Web API 的列表、详情、报告、日志和统计按角色过滤；成员无法读取其他成员任务，
+  重试和转人工仅管理员可用。
+- 移除 e2e 脚本中的真实 `chat_id` 和用户 `open_id`，改为环境变量；
+  脚本改名为 `manual_*.py`，避免被 pytest 误收集后执行真实飞书操作。
+- Linux 启动脚本不再使用宽泛的 `pkill/pgrep`，只管理和校验自己的 PID。
+- 进度卡幂等键加入 `run_id`，保证任务重试后仍能推送新一轮进度。
+- `/repro` 明确拒绝负容差；卡片测试同步到“无工作台链接、无 token”的新设计。

@@ -3,7 +3,7 @@ from app.feishu_cards import guide_card, task_card
 from app.worker import notification_key
 
 
-def test_task_card_is_card_2_and_has_action_link(test_settings):
+def test_task_card_is_card_2_without_token_or_workspace_link(test_settings):
     card = task_card(
         test_settings,
         {
@@ -17,9 +17,10 @@ def test_task_card_is_card_2_and_has_action_link(test_settings):
         },
     )
     assert card["schema"] == "2.0"
-    assert card["header"]["template"] == "yellow"
-    assert card["body"]["elements"][-1]["tag"] == "button"
-    assert card["body"]["elements"][-1]["behaviors"][0]["type"] == "open_url"
+    assert card["header"]["template"] == "orange"
+    serialized = str(card)
+    assert "open_url" not in serialized
+    assert "token=" not in serialized
 
 
 def test_guide_card_contains_demo_instructions(test_settings):
@@ -32,6 +33,7 @@ def test_guide_card_contains_demo_instructions(test_settings):
     assert "/demo success" in content
     assert "/demo time-series-forecasting" in content
     assert card["header"]["title"]["content"] == "科研复现值班号"
+    assert "open_url" not in str(card)
 
 
 def test_final_notification_key_fits_feishu_limit():

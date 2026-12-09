@@ -15,6 +15,7 @@ from .config import Settings
 from .feishu_cards import ack_card_json, guide_card_json, tasks_card_json, task_card_json
 from .fixtures import FIXTURES
 from .models import FeishuInbound, TaskCreate
+from .permissions import is_admin_open_id
 from .service import confirm_task, create_task, get_task, list_tasks, mark_feishu_processed
 
 if TYPE_CHECKING:
@@ -103,9 +104,12 @@ def parse_repro_command(text: str) -> tuple[dict[str, Any] | None, str | None]:
                 return None, f"容差格式应为 `名字:数值`，收到 `{chunk}`"
             name, value = chunk.split(":", 1)
             try:
-                tolerances[name.strip()] = abs(float(value))
+                tolerance = float(value)
             except ValueError:
                 return None, f"容差数值无法解析：`{chunk}`"
+            if tolerance < 0:
+                return None, f"容差不能为负数：`{chunk}`"
+            tolerances[name.strip()] = tolerance
     # 未显式给容差时默认按指标值的 2% 计（至少 1e-6）
     for name, value in metrics.items():
         tolerances.setdefault(name, max(abs(value) * 0.02, 1e-6))
@@ -405,6 +409,13 @@ async def handle_feishu_message(
     text = inbound.text.strip()
     lowered = text.lower()
     client = LarkCli(settings.lark_cli)
+    admin = is_admin_open_id(settings, inbound.sender_open_id)
+    visible_tasks = lambda limit: list_tasks(
+        settings,
+        limit,
+        chat_id=inbound.chat_id,
+        created_by_open_id=None if admin else inbound.sender_open_id,
+    )
 
     if lowered in {"/help", "/guide", "帮助", "怎么用", "/start"}:
         await client.send_card(
@@ -417,13 +428,13 @@ async def handle_feishu_message(
     if lowered in {"/status", "/tasks", "状态", "进度"}:
         await client.send_card(
             inbound.chat_id,
-            tasks_card_json(settings, list_tasks(settings, 8)),
+            tasks_card_json(settings, visible_tasks(8)),
             message_key("status", inbound.message_id),
         )
         return
 
     if lowered.startswith("/report") or text.startswith("报告"):
-        tasks = list_tasks(settings, 1)
+        tasks = visible_tasks(1)
         if not tasks:
             await client.send_markdown(
                 inbound.chat_id,

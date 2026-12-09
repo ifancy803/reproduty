@@ -52,6 +52,7 @@ class Settings:
     feishu_app_secret: str
     feishu_redirect_uri: str
     feishu_allowed_tenant_keys: tuple[str, ...]
+    admin_open_ids: tuple[str, ...]
 
 
 def load_settings() -> Settings:
@@ -114,6 +115,11 @@ def load_settings() -> Settings:
             key.strip()
             for key in os.getenv("FEISHU_ALLOWED_TENANT_KEYS", "").split(",")
             if key.strip()
+        ),
+        admin_open_ids=tuple(
+            open_id.strip()
+            for open_id in os.getenv("REPRODUTY_ADMIN_OPEN_IDS", "").split(",")
+            if open_id.strip()
         ),
     )
 
