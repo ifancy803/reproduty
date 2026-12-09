@@ -1,0 +1,283 @@
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+from .auth import AUTH_EXEMPT_PATHS, AuthUser, FeishuAuth, validate_auth_settings
+from .config import settings
+from .db import init_db
+from .feishu import FeishuBridge, FeishuError, handle_feishu_message
+from .fixtures import FIXTURES
+from .graph import ReproGraph
+from .llm import get_llm
+from .models import ActionNote, FeishuInbound, TaskCreate
+from .proactive import send_startup_guide_if_due
+from .reporting import render_report
+from .service import (
+    ServiceError,
+    cancel_task,
+    confirm_task,
+    create_task,
+    escalate_task,
+    get_task,
+    list_tasks,
+    overview,
+    retry_task,
+)
+from .state import TaskStatus
+from .utils import ensure_directories
+from .worker import ReproWorker
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    validate_auth_settings(settings)
+    ensure_directories(settings.data_dir, settings.workspace_dir, settings.report_dir)
+    init_db(settings.db_path)
+    repro_graph = ReproGraph(settings)
+    await repro_graph.setup()
+    worker = ReproWorker(settings, repro_graph)
+    worker_task: asyncio.Task[None] | None = None
+    bridge = FeishuBridge(settings)
+    bridge_task: asyncio.Task[None] | None = None
+    if settings.worker_enabled:
+        worker_task = asyncio.create_task(worker.run_forever())
+    if settings.feishu_bridge_enabled:
+        bridge_task = asyncio.create_task(
+            bridge.run_forever(
+                lambda inbound: handle_feishu_message(settings, inbound, repro_graph)
+            )
+        )
+    guide_task = asyncio.create_task(send_startup_guide_if_due(settings))
+    app.state.repro_graph = repro_graph
+    app.state.worker = worker
+    app.state.bridge = bridge
+    try:
+        yield
+    finally:
+        worker.stop()
+        if worker_task:
+            worker_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await worker_task
+        if bridge_task:
+            await bridge.stop()
+            bridge_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, FeishuError):
+                await bridge_task
+        guide_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await guide_task
+        await repro_graph.close()
+
+
+app = FastAPI(title="复证 ReproDuty", version="0.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+feishu_auth = FeishuAuth(settings)
+
+
+@app.middleware("http")
+async def protect_remote_api(request: Request, call_next):
+    path = request.url.path
+    if path in AUTH_EXEMPT_PATHS or not path.startswith("/api/"):
+        return await call_next(request)
+    if settings.auth_mode == "feishu":
+        user = feishu_auth.read_session(request)
+        if user is None:
+            return JSONResponse(status_code=401, content={"detail": "请使用飞书登录"})
+        request.state.auth_user = user
+    elif settings.auth_mode == "token":
+        supplied = (
+            request.headers.get("X-ReproDuty-Token")
+            or request.query_params.get("token")
+            or ""
+        )
+        if not settings.access_token or not hmac.compare_digest(
+            settings.access_token, supplied
+        ):
+            return JSONResponse(status_code=403, content={"detail": "无效的访问令牌"})
+        request.state.auth_user = AuthUser(
+            open_id="local-token-user",
+            name="本地用户",
+            avatar_url="",
+            tenant_key="local",
+        )
+    return await call_next(request)
+
+
+def _service_call(function, *args, **kwargs):
+    try:
+        return function(*args, **kwargs)
+    except ServiceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/health")
+def health():
+    llm = get_llm(settings)
+    return {
+        "ok": True,
+        "app": "ReproDuty",
+        "llm_mode": llm.mode,
+        "worker_enabled": settings.worker_enabled,
+        "feishu_bridge_enabled": settings.feishu_bridge_enabled,
+        "auth_mode": settings.auth_mode,
+    }
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request):
+    user = getattr(request.state, "auth_user", None)
+    return {
+        "authenticated": True,
+        "auth_mode": settings.auth_mode,
+        "user": user.as_dict() if user else None,
+    }
+
+
+@app.get("/api/auth/feishu/start")
+def auth_feishu_start(return_to: str = "/"):
+    return RedirectResponse(feishu_auth.authorization_url(return_to), status_code=302)
+
+
+@app.get("/api/auth/feishu/callback")
+async def auth_feishu_callback(request: Request):
+    if request.query_params.get("error") == "access_denied":
+        raise HTTPException(status_code=401, detail="用户取消了飞书授权")
+    code = request.query_params.get("code")
+    state = request.query_params.get("state")
+    if not code or not state:
+        raise HTTPException(status_code=400, detail="飞书回调缺少 code 或 state")
+    return_to = feishu_auth.verify_state(state)
+    user = await feishu_auth.exchange_code(code)
+    response = RedirectResponse(return_to, status_code=302)
+    feishu_auth.set_session_cookie(response, user)
+    return response
+
+
+@app.post("/api/auth/logout")
+def auth_logout():
+    response = JSONResponse({"ok": True})
+    feishu_auth.clear_session_cookie(response)
+    return response
+
+
+@app.get("/api/fixtures")
+def list_fixtures():
+    return [
+        {
+            "key": key,
+            "title": value["title"],
+            "description": value["description"],
+            "expected_metrics": value["expected_metrics"],
+            "timeout_seconds": value["timeout_seconds"],
+        }
+        for key, value in FIXTURES.items()
+    ]
+
+
+@app.post("/api/tasks", status_code=201)
+async def create_new_task(payload: TaskCreate, request: Request):
+    user = getattr(request.state, "auth_user", None)
+    if user:
+        payload.created_by_open_id = user.open_id
+    task = _service_call(create_task, settings, payload)
+    await app.state.repro_graph.initialize_task(task["id"])
+    return _service_call(get_task, settings, task["id"])
+
+
+@app.get("/api/tasks")
+def get_tasks(limit: int = 100):
+    return list_tasks(settings, max(1, min(limit, 500)))
+
+
+@app.get("/api/tasks/{task_id}")
+def get_task_detail(task_id: str):
+    return _service_call(get_task, settings, task_id)
+
+
+@app.post("/api/tasks/{task_id}/confirm")
+def confirm(task_id: str):
+    return _service_call(confirm_task, settings, task_id)
+
+
+@app.post("/api/tasks/{task_id}/retry")
+def retry(task_id: str, note: ActionNote):
+    return _service_call(retry_task, settings, task_id, note)
+
+
+@app.post("/api/tasks/{task_id}/cancel")
+def cancel(task_id: str, note: ActionNote):
+    return _service_call(cancel_task, settings, task_id, note)
+
+
+@app.post("/api/tasks/{task_id}/escalate")
+def escalate(task_id: str, note: ActionNote):
+    return _service_call(escalate_task, settings, task_id, note)
+
+
+@app.get("/api/runs/{run_id}/logs")
+def run_logs(run_id: str):
+    task_rows = list_tasks(settings, 500)
+    for task in task_rows:
+        detail = get_task(settings, task["id"])
+        for run in detail["runs"]:
+            if run["id"] == run_id:
+                return {
+                    "run_id": run_id,
+                    "evidence": run["evidence"],
+                    "metrics": run["metrics"],
+                }
+    raise HTTPException(status_code=404, detail="运行记录不存在")
+
+
+@app.get("/api/tasks/{task_id}/report", response_class=PlainTextResponse)
+def task_report(task_id: str):
+    task = _service_call(get_task, settings, task_id)
+    return render_report(task)
+
+
+@app.get("/api/metrics/overview")
+def metrics_overview():
+    return overview(settings)
+
+
+@app.post("/api/feishu/inbound")
+async def feishu_inbound(payload: FeishuInbound):
+    await handle_feishu_message(settings, payload, app.state.repro_graph)
+    return {"ok": True}
+
+
+frontend_dist = settings.project_root / "frontend" / "dist"
+if frontend_dist.is_dir():
+    assets_dir = frontend_dist / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="frontend-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API 路径不存在")
+        candidate = (frontend_dist / full_path).resolve()
+        if (
+            full_path
+            and candidate.is_relative_to(frontend_dist.resolve())
+            and candidate.is_file()
+        ):
+            return FileResponse(candidate)
+        return FileResponse(frontend_dist / "index.html")

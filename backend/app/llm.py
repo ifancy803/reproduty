@@ -1,0 +1,244 @@
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Protocol
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_openai import ChatOpenAI
+
+from .config import Settings
+
+
+class LLMClient(Protocol):
+    @property
+    def mode(self) -> str: ...
+
+    async def plan(self, task: dict[str, Any]) -> dict[str, Any]: ...
+
+    async def diagnose(
+        self,
+        *,
+        task: dict[str, Any],
+        exit_code: int | None,
+        timed_out: bool,
+        log_text: str,
+        metrics: list[dict[str, Any]],
+    ) -> dict[str, Any]: ...
+
+
+def _clip(text: str, limit: int = 12000) -> str:
+    return text if len(text) <= limit else text[:limit] + "\n[日志已截断]"
+
+
+def _extract_json(text: str) -> dict[str, Any]:
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```(?:json)?\s*", "", stripped)
+        stripped = re.sub(r"\s*```$", "", stripped)
+    try:
+        value = json.loads(stripped)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", stripped, re.DOTALL)
+        if not match:
+            raise
+        value = json.loads(match.group(0))
+    if not isinstance(value, dict):
+        raise ValueError("模型未返回 JSON 对象")
+    return value
+
+
+def _response_text(response: Any) -> str:
+    content = response.content
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "\n".join(parts)
+    return str(content)
+
+
+class RuleBasedDiagnostician:
+    @property
+    def mode(self) -> str:
+        return "rule-fallback"
+
+    async def plan(self, task: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "summary": f"执行 {task['repo_url']} 的受控复现流程",
+            "steps": [
+                "准备独立任务工作区",
+                f"执行命令：{' '.join(task['run_command'])}",
+                "采集日志并解析预期指标",
+                "比较论文指标与允许误差",
+                "生成证据链和复现报告",
+            ],
+            "checks": [
+                "仓库主机在白名单内",
+                "命令不包含危险的 Shell 操作",
+                "运行时间不超过限制",
+            ],
+            "mode": self.mode,
+        }
+
+    async def diagnose(
+        self,
+        *,
+        task: dict[str, Any],
+        exit_code: int | None,
+        timed_out: bool,
+        log_text: str,
+        metrics: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        lowered = log_text.lower()
+        failed_metrics = [item for item in metrics if not item["passed"]]
+        if timed_out:
+            category = "TIMEOUT"
+            confidence = 0.99
+            summary = "任务超过配置时限，执行进程已被终止。"
+            suggestions = ["确认运行时长是否合理", "检查是否在等待不可用的数据或服务"]
+        elif "no module named" in lowered or "modulenotfounderror" in lowered:
+            category = "DEPENDENCY_FAILURE"
+            confidence = 0.97
+            summary = "运行环境中缺少代码要求的 Python 依赖。"
+            suggestions = ["补充 requirements 或安装命令", "核对 Python 版本和可选依赖"]
+        elif failed_metrics:
+            category = "METRIC_MISMATCH"
+            confidence = 0.91
+            summary = "程序执行完成，但至少一个指标超出允许误差。"
+            suggestions = ["核对数据集版本与随机种子", "比较论文与仓库的预处理配置"]
+        elif exit_code not in (0, None):
+            category = "RUNTIME_ERROR"
+            confidence = 0.78
+            summary = f"程序以非零退出码 {exit_code} 结束。"
+            suggestions = ["查看最后一段异常日志", "确认启动参数和数据路径"]
+        elif failed_metrics:
+            category = "METRIC_MISMATCH"
+            confidence = 0.9
+            summary = "复现结果未达到论文指标容差。"
+            suggestions = ["核对数据和随机种子"]
+        else:
+            category = "NONE"
+            confidence = 0.95
+            summary = "执行成功，指标满足容差。"
+            suggestions = []
+        evidence = self._evidence(category, log_text)
+        return {
+            "category": category,
+            "confidence": confidence,
+            "summary": summary,
+            "evidence_snippets": evidence,
+            "suggestions": suggestions,
+            "mode": self.mode,
+        }
+
+    @staticmethod
+    def _evidence(category: str, log_text: str) -> list[str]:
+        lines = [line.strip() for line in log_text.splitlines() if line.strip()]
+        if not lines:
+            return []
+        if category == "DEPENDENCY_FAILURE":
+            matches = [line for line in lines if "module" in line.lower()]
+            return (matches or lines[-2:])[:3]
+        if category == "TIMEOUT":
+            return lines[-3:]
+        return lines[-3:]
+
+
+class DeepSeekDiagnostician:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.model = ChatOpenAI(
+            model=settings.deepseek_model,
+            api_key=settings.deepseek_api_key,
+            base_url=settings.deepseek_base_url,
+            temperature=0.1,
+            timeout=30,
+            max_retries=2,
+        )
+
+    @property
+    def mode(self) -> str:
+        return "deepseek"
+
+    async def plan(self, task: dict[str, Any]) -> dict[str, Any]:
+        system = (
+            "你是科研代码复现规划器。根据任务信息输出 JSON 对象，字段为 summary、"
+            "steps（字符串数组）、checks（字符串数组）。不得建议任意 Shell 命令、"
+            "删除文件、提权或访问任务工作区之外的路径。"
+        )
+        data = {
+            "title": task["title"],
+            "repo_url": task["repo_url"],
+            "commit_sha": task.get("commit_sha"),
+            "setup_commands": task.get("setup_commands", []),
+            "run_command": task.get("run_command", []),
+            "expected_metrics": task.get("expected_metrics", {}),
+            "timeout_seconds": task["timeout_seconds"],
+        }
+        response = await self.model.ainvoke(
+            [
+                SystemMessage(content=system),
+                HumanMessage(content=json.dumps(data, ensure_ascii=False)),
+            ]
+        )
+        result = _extract_json(_response_text(response))
+        result["mode"] = self.mode
+        return result
+
+    async def diagnose(
+        self,
+        *,
+        task: dict[str, Any],
+        exit_code: int | None,
+        timed_out: bool,
+        log_text: str,
+        metrics: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        prompt = {
+            "task": {
+                "title": task["title"],
+                "repo_url": task["repo_url"],
+                "commit_sha": task.get("commit_sha"),
+                "expected_metrics": task.get("expected_metrics", {}),
+                "run_command": task.get("run_command", []),
+            },
+            "execution": {
+                "exit_code": exit_code,
+                "timed_out": timed_out,
+                "metrics": metrics,
+            },
+            "log_tail": _clip(log_text),
+        }
+        system = (
+            "你是科研代码复现诊断器。只依据提供的执行信息判断，不得编造证据。"
+            "只输出 JSON 对象，字段为 category、confidence、summary、"
+            "evidence_snippets（字符串数组）、suggestions（字符串数组）。"
+            "category 只能取 REPOSITORY_ERROR、DEPENDENCY_FAILURE、CONFIGURATION_ERROR、"
+            "RUNTIME_ERROR、TIMEOUT、METRIC_MISMATCH、NONE。"
+            "evidence_snippets 只能摘录日志中出现的原文片段。"
+        )
+        response = await self.model.ainvoke(
+            [
+                SystemMessage(content=system),
+                HumanMessage(content=json.dumps(prompt, ensure_ascii=False)),
+            ]
+        )
+        result = _extract_json(_response_text(response))
+        result["mode"] = self.mode
+        result.setdefault("confidence", 0.5)
+        result.setdefault("summary", "模型未提供摘要")
+        result.setdefault("evidence_snippets", [])
+        result.setdefault("suggestions", [])
+        return result
+
+
+def get_llm(settings: Settings) -> LLMClient:
+    if settings.deepseek_api_key:
+        return DeepSeekDiagnostician(settings)
+    return RuleBasedDiagnostician()

@@ -1,0 +1,118 @@
+export type TaskStatus =
+  | "DRAFT"
+  | "QUEUED"
+  | "PREPARING"
+  | "RUNNING"
+  | "EVALUATING"
+  | "SUCCEEDED"
+  | "FAILED"
+  | "NEEDS_HUMAN"
+  | "CANCELLED";
+
+export interface TaskSummary {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  repo_url: string;
+  paper_url?: string;
+  commit_sha?: string;
+  fixture_key?: string;
+  expected_metrics: Record<string, number>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MetricObservation {
+  id: number;
+  name: string;
+  observed_value: number | null;
+  expected_value: number;
+  tolerance: number;
+  passed: number;
+}
+
+export interface Evidence {
+  id: number;
+  kind: string;
+  locator?: string;
+  content: string;
+  created_at: string;
+}
+
+export interface Run {
+  id: string;
+  attempt: number;
+  state: TaskStatus;
+  workspace_path?: string;
+  environment_snapshot: Record<string, unknown> | string;
+  started_at?: string;
+  finished_at?: string;
+  exit_code?: number;
+  duration_seconds?: number;
+  failure_category?: string;
+  diagnosis: {
+    category?: string;
+    confidence?: number;
+    summary?: string;
+    evidence_snippets?: string[];
+    suggestions?: string[];
+    mode?: string;
+  };
+  confidence?: number;
+  evidence: Evidence[];
+  metrics: MetricObservation[];
+}
+
+export interface TaskEvent {
+  id: number;
+  event_type: string;
+  from_status?: string;
+  to_status?: string;
+  message: string;
+  created_at: string;
+}
+
+export interface TaskDetail extends TaskSummary {
+  status_detail?: string;
+  timeout_seconds: number;
+  run_command: string[];
+  setup_commands: string[][];
+  events: TaskEvent[];
+  runs: Run[];
+  escalations: Array<Record<string, unknown>>;
+}
+
+export interface OverviewData {
+  total: number;
+  counts: Record<string, number>;
+  average_duration_seconds: number | null;
+  failure_categories: Array<{ failure_category: string; count: number }>;
+  recent_tasks: TaskSummary[];
+}
+
+export interface Fixture {
+  key:
+    | "success"
+    | "metric-mismatch"
+    | "dependency-failure"
+    | "timeout"
+    | "cv-deep-learning"
+    | "time-series-forecasting";
+  title: string;
+  description: string;
+  expected_metrics: Record<string, number>;
+  timeout_seconds: number;
+}
+
+export interface AuthUser {
+  open_id: string;
+  name: string;
+  avatar_url: string;
+  tenant_key: string;
+}
+
+export interface AuthState {
+  authenticated: boolean;
+  auth_mode: "disabled" | "token" | "feishu";
+  user: AuthUser | null;
+}

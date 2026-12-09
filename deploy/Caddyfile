@@ -1,0 +1,4 @@
+{$REPRODUTY_HOSTNAME:reproduty.lab.internal} {
+    tls internal
+    reverse_proxy reproduty:8787
+}

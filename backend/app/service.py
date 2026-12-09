@@ -1,0 +1,456 @@
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+from typing import Any
+
+from .config import Settings
+from .db import connect, transaction
+from .fixtures import fixture_payload
+from .models import ActionNote, TaskCreate
+from .state import TaskStatus, can_transition
+from .utils import json_dumps, json_loads, utc_now
+
+
+class ServiceError(ValueError):
+    pass
+
+
+def _task_id() -> str:
+    return f"rt_{uuid.uuid4().hex[:16]}"
+
+
+def _run_id() -> str:
+    return f"run_{uuid.uuid4().hex[:16]}"
+
+
+def _row_to_task(row: Any) -> dict[str, Any]:
+    task = dict(row)
+    for key in ("expected_metrics", "metric_tolerances", "setup_commands", "run_command"):
+        task[key] = json_loads(task.get(key), [] if key.endswith("commands") else {})
+    return task
+
+
+def create_task(settings: Settings, payload: TaskCreate) -> dict[str, Any]:
+    data = payload.model_dump()
+    if payload.fixture_key:
+        fixture = fixture_payload(payload.fixture_key)
+        for key in (
+            "repo_url",
+            "paper_url",
+            "expected_metrics",
+            "metric_tolerances",
+            "run_command",
+            "timeout_seconds",
+        ):
+            if key == "timeout_seconds":
+                if data.get(key) == 60:
+                    data[key] = fixture[key]
+            elif not data.get(key):
+                data[key] = fixture[key]
+        if not data["repo_url"]:
+            data["repo_url"] = fixture["repo_url"]
+
+    task_id = _task_id()
+    now = utc_now()
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO tasks (
+                id, title, fixture_key, repo_url, paper_url, commit_sha,
+                expected_metrics, metric_tolerances, setup_commands, run_command,
+                timeout_seconds, status, status_detail, created_by_open_id,
+                feishu_chat_id, feishu_message_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                task_id,
+                data["title"],
+                data["fixture_key"],
+                data["repo_url"],
+                data["paper_url"],
+                data["commit_sha"],
+                json_dumps(data["expected_metrics"]),
+                json_dumps(data["metric_tolerances"]),
+                json_dumps(data["setup_commands"]),
+                json_dumps(data["run_command"]),
+                data["timeout_seconds"],
+                TaskStatus.DRAFT.value,
+                "等待用户确认执行计划",
+                data["created_by_open_id"],
+                data["feishu_chat_id"],
+                data["feishu_message_id"],
+                now,
+                now,
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO task_events(task_id, event_type, from_status, to_status, message, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (task_id, "TASK_CREATED", None, TaskStatus.DRAFT.value, "复现任务已创建", now),
+        )
+    return get_task(settings, task_id)
+
+
+def _transition(
+    connection: Any,
+    task_id: str,
+    target: TaskStatus,
+    message: str,
+    detail: str | None = None,
+) -> dict[str, Any]:
+    row = connection.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        raise ServiceError("任务不存在")
+    current = row["status"]
+    if not can_transition(current, target.value):
+        raise ServiceError(f"非法状态转换：{current} → {target.value}")
+    now = utc_now()
+    connection.execute(
+        "UPDATE tasks SET status = ?, status_detail = ?, updated_at = ? WHERE id = ?",
+        (target.value, detail or message, now, task_id),
+    )
+    connection.execute(
+        """
+        INSERT INTO task_events(task_id, event_type, from_status, to_status, message, created_at)
+        VALUES (?, 'STATUS_CHANGED', ?, ?, ?, ?)
+        """,
+        (task_id, current, target.value, message, now),
+    )
+    return {"from": current, "to": target.value, "message": message}
+
+
+def confirm_task(settings: Settings, task_id: str) -> dict[str, Any]:
+    with transaction(settings.db_path) as connection:
+        _transition(
+            connection,
+            task_id,
+            TaskStatus.QUEUED,
+            "执行计划已确认，任务进入队列",
+            "等待执行器领取任务",
+        )
+    return get_task(settings, task_id)
+
+
+def retry_task(settings: Settings, task_id: str, note: ActionNote) -> dict[str, Any]:
+    with transaction(settings.db_path) as connection:
+        _transition(
+            connection,
+            task_id,
+            TaskStatus.QUEUED,
+            note.note or "用户请求重新运行",
+            "等待新的执行尝试",
+        )
+    return get_task(settings, task_id)
+
+
+def cancel_task(settings: Settings, task_id: str, note: ActionNote) -> dict[str, Any]:
+    with transaction(settings.db_path) as connection:
+        _transition(
+            connection,
+            task_id,
+            TaskStatus.CANCELLED,
+            note.note or "用户取消任务",
+            "任务已取消",
+        )
+    return get_task(settings, task_id)
+
+
+def escalate_task(settings: Settings, task_id: str, note: ActionNote) -> dict[str, Any]:
+    now = utc_now()
+    with transaction(settings.db_path) as connection:
+        task = connection.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if task is None:
+            raise ServiceError("任务不存在")
+        if task["status"] != TaskStatus.NEEDS_HUMAN.value:
+            _transition(
+                connection,
+                task_id,
+                TaskStatus.NEEDS_HUMAN,
+                note.note or "任务转人工处理",
+                "等待值班人员处理",
+            )
+        run = connection.execute(
+            "SELECT id FROM runs WHERE task_id = ? ORDER BY attempt DESC LIMIT 1", (task_id,)
+        ).fetchone()
+        escalation_id = f"esc_{uuid.uuid4().hex[:16]}"
+        connection.execute(
+            """
+            INSERT INTO escalations(
+                id, task_id, run_id, assignee_open_id, reason, resolution, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, NULL, 'OPEN', ?)
+            """,
+            (
+                escalation_id,
+                task_id,
+                run["id"] if run else None,
+                note.assignee_open_id,
+                note.note or "需要人工确认复现结果",
+                now,
+            ),
+        )
+        connection.execute(
+            "INSERT INTO task_events(task_id, event_type, message, created_at) VALUES (?, ?, ?, ?)",
+            (task_id, "ESCALATED", note.note or "已创建人工处理请求", now),
+        )
+    return get_task(settings, task_id)
+
+
+def get_task(settings: Settings, task_id: str) -> dict[str, Any]:
+    with connect(settings.db_path) as connection:
+        row = connection.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise ServiceError("任务不存在")
+        task = _row_to_task(row)
+        task["events"] = [
+            dict(event)
+            for event in connection.execute(
+                "SELECT * FROM task_events WHERE task_id = ? ORDER BY id", (task_id,)
+            ).fetchall()
+        ]
+        task["runs"] = []
+        for run_row in connection.execute(
+            "SELECT * FROM runs WHERE task_id = ? ORDER BY attempt", (task_id,)
+        ).fetchall():
+            run = dict(run_row)
+            run["diagnosis"] = json_loads(run.pop("diagnosis_json"), {})
+            run["evidence"] = [
+                dict(item)
+                for item in connection.execute(
+                    "SELECT * FROM evidence WHERE run_id = ? ORDER BY id", (run["id"],)
+                ).fetchall()
+            ]
+            run["metrics"] = [
+                dict(item)
+                for item in connection.execute(
+                    "SELECT * FROM metric_observations WHERE run_id = ? ORDER BY id",
+                    (run["id"],),
+                ).fetchall()
+            ]
+            task["runs"].append(run)
+        task["escalations"] = [
+            dict(item)
+            for item in connection.execute(
+                "SELECT * FROM escalations WHERE task_id = ? ORDER BY created_at", (task_id,)
+            ).fetchall()
+        ]
+        return task
+
+
+def list_tasks(settings: Settings, limit: int = 100) -> list[dict[str, Any]]:
+    with connect(settings.db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [_row_to_task(row) for row in rows]
+
+
+def overview(settings: Settings) -> dict[str, Any]:
+    with connect(settings.db_path) as connection:
+        counts = {
+            row["status"]: row["count"]
+            for row in connection.execute(
+                "SELECT status, COUNT(*) AS count FROM tasks GROUP BY status"
+            ).fetchall()
+        }
+        total = sum(counts.values())
+        failures = [
+            dict(row)
+            for row in connection.execute(
+                """
+                SELECT failure_category, COUNT(*) AS count
+                FROM runs
+                WHERE failure_category IS NOT NULL AND failure_category != ''
+                GROUP BY failure_category
+                ORDER BY count DESC
+                """
+            ).fetchall()
+        ]
+        avg = connection.execute(
+            "SELECT AVG(duration_seconds) AS value FROM runs WHERE duration_seconds IS NOT NULL"
+        ).fetchone()["value"]
+        recent = [
+            _row_to_task(row)
+            for row in connection.execute(
+                "SELECT * FROM tasks ORDER BY created_at DESC LIMIT 6"
+            ).fetchall()
+        ]
+        return {
+            "total": total,
+            "counts": counts,
+            "average_duration_seconds": round(avg, 2) if avg is not None else None,
+            "failure_categories": failures,
+            "recent_tasks": recent,
+        }
+
+
+def claim_next_task(settings: Settings) -> tuple[dict[str, Any], str] | None:
+    run_id = _run_id()
+    now = utc_now()
+    with transaction(settings.db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT * FROM tasks
+            WHERE status = ?
+            ORDER BY created_at
+            LIMIT 1
+            """,
+            (TaskStatus.QUEUED.value,),
+        ).fetchone()
+        if row is None:
+            return None
+        task = _row_to_task(row)
+        attempt = connection.execute(
+            "SELECT COALESCE(MAX(attempt), 0) + 1 AS next FROM runs WHERE task_id = ?",
+            (task["id"],),
+        ).fetchone()["next"]
+        _transition(
+            connection,
+            task["id"],
+            TaskStatus.PREPARING,
+            "执行器已领取任务，正在准备工作区",
+            "正在准备仓库与依赖",
+        )
+        connection.execute(
+            """
+            INSERT INTO runs(id, task_id, attempt, state, started_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (run_id, task["id"], attempt, TaskStatus.PREPARING.value, now),
+        )
+    task = get_task(settings, task["id"])
+    return task, run_id
+
+
+def set_task_status(
+    settings: Settings,
+    task_id: str,
+    target: TaskStatus,
+    message: str,
+    detail: str | None = None,
+) -> None:
+    with transaction(settings.db_path) as connection:
+        _transition(connection, task_id, target, message, detail)
+
+
+def add_task_event(settings: Settings, task_id: str, event_type: str, message: str) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO task_events(task_id, event_type, message, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (task_id, event_type, message, utc_now()),
+        )
+
+
+def update_task_detail(settings: Settings, task_id: str, detail: str) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            "UPDATE tasks SET status_detail = ?, updated_at = ? WHERE id = ?",
+            (detail, utc_now(), task_id),
+        )
+
+
+def update_task_commit(settings: Settings, task_id: str, commit_sha: str) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            "UPDATE tasks SET commit_sha = ?, updated_at = ? WHERE id = ?",
+            (commit_sha, utc_now(), task_id),
+        )
+
+
+def update_run_path(settings: Settings, run_id: str, workspace: Path) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            "UPDATE runs SET workspace_path = ? WHERE id = ?",
+            (str(workspace), run_id),
+        )
+
+
+def add_evidence(
+    settings: Settings,
+    run_id: str,
+    kind: str,
+    content: str,
+    locator: str | None = None,
+) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO evidence(run_id, kind, locator, content, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (run_id, kind, locator, content, utc_now()),
+        )
+
+
+def finish_run(
+    settings: Settings,
+    run_id: str,
+    *,
+    state: TaskStatus,
+    exit_code: int | None,
+    duration_seconds: float | None,
+    failure_category: str | None,
+    diagnosis: dict[str, Any] | None,
+    confidence: float | None,
+    environment_snapshot: dict[str, Any] | None = None,
+) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            """
+            UPDATE runs
+            SET state = ?, finished_at = ?, exit_code = ?, duration_seconds = ?,
+                failure_category = ?, diagnosis_json = ?, confidence = ?,
+                environment_snapshot = ?
+            WHERE id = ?
+            """,
+            (
+                state.value,
+                utc_now(),
+                exit_code,
+                duration_seconds,
+                failure_category,
+                json_dumps(diagnosis or {}),
+                confidence,
+                json_dumps(environment_snapshot or {}),
+                run_id,
+            ),
+        )
+
+
+def add_metric_observations(settings: Settings, run_id: str, observations: list[dict[str, Any]]) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.executemany(
+            """
+            INSERT INTO metric_observations(
+                run_id, name, observed_value, expected_value, tolerance, passed
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    run_id,
+                    item["name"],
+                    item["observed_value"],
+                    item["expected_value"],
+                    item["tolerance"],
+                    1 if item["passed"] else 0,
+                )
+                for item in observations
+            ],
+        )
+
+
+def mark_feishu_processed(settings: Settings, message_id: str) -> bool:
+    try:
+        with transaction(settings.db_path) as connection:
+            connection.execute(
+                "INSERT INTO feishu_messages(message_id, processed_at) VALUES (?, ?)",
+                (message_id, utc_now()),
+            )
+        return True
+    except Exception:
+        return False
