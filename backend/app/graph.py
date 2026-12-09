@@ -283,6 +283,36 @@ class ReproGraph:
 
     async def _diagnose(self, state: GraphState) -> dict[str, Any]:
         task = get_task(self.settings, state["task_id"])
+        error = state.get("error") or {}
+        if error:
+            # 环境/克隆/依赖类失败没有指标可诊断，直接按错误类型给结论，
+            # 避免规则诊断器把“没跑起来”误判成“执行成功、指标满足容差”。
+            kind = str(error.get("kind") or "INTERNAL_ERROR")
+            message = str(error.get("message") or "执行未完成")
+            suggestions = (
+                [
+                    "确认仓库地址与 commit 是否可访问",
+                    "检查容器到 GitHub/Gitee 的网络连通性（git clone 是否可用）",
+                    "确认启动命令能在受控解释器下执行",
+                ]
+                if kind in {"RUNNER_ERROR", "SETUP_FAILED", "INTERNAL_ERROR"}
+                else ["检查后端日志与执行证据"]
+            )
+            diagnosis = {
+                "category": kind,
+                "confidence": 1.0,
+                "summary": message[:500],
+                "evidence_snippets": [],
+                "suggestions": suggestions,
+                "mode": "rule-fallback",
+            }
+            add_evidence(
+                self.settings,
+                state["run_id"],
+                "DIAGNOSIS_EVIDENCE",
+                f"{kind}: {message[:400]}",
+            )
+            return {"diagnosis": diagnosis}
         try:
             diagnosis = await self.llm.diagnose(
                 task=task,

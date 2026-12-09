@@ -168,7 +168,12 @@ class LocalTrustedRunner:
         }
         env["PYTHONUNBUFFERED"] = "1"
         started = time.monotonic()
-        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        popen_kwargs = {}
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            # 被测进程必须独占进程组：否则超时清理里的 killpg 会把服务进程一起杀掉
+            popen_kwargs["start_new_session"] = True
         process = subprocess.Popen(
             command,
             cwd=cwd,
@@ -178,7 +183,7 @@ class LocalTrustedRunner:
             text=True,
             encoding="utf-8",
             errors="replace",
-            creationflags=creationflags,
+            **popen_kwargs,
         )
         timed_out = False
         try:

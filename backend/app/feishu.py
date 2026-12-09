@@ -5,15 +5,17 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from urllib.parse import urlparse
 
 from .config import Settings
-from .feishu_cards import guide_card_json, task_card_json
+from .feishu_cards import ack_card_json, guide_card_json, tasks_card_json, task_card_json
 from .fixtures import FIXTURES
 from .models import FeishuInbound, TaskCreate
-from .service import confirm_task, create_task, get_task, mark_feishu_processed
+from .service import confirm_task, create_task, get_task, list_tasks, mark_feishu_processed
 
 if TYPE_CHECKING:
     from .graph import ReproGraph
@@ -28,6 +30,150 @@ CV_PATTERN = re.compile(
     r"(?:/cv(?:\s|$)|(?:复刻|复现|运行).{0,16}(?:cv|计算机视觉|深度学习))",
     re.IGNORECASE,
 )
+REPRO_PATTERN = re.compile(r"^/repro\b", re.IGNORECASE)
+
+REPRO_USAGE = (
+    "**用法**\n"
+    "`/repro <仓库地址> metrics=名字:数值[,名字:数值] cmd=<启动命令> "
+    "[tol=名字:数值] [commit=<sha>] [timeout=秒]`\n\n"
+    "**示例**\n"
+    "`/repro https://github.com/octocat/Hello-World metrics=accuracy:0.95 "
+    'cmd={python} -c "print(\'accuracy=0.95\')"`\n\n'
+    "说明：`cmd=` 必须放在最后；`{python}` 会被替换成受控解释器；"
+    "未给 `tol=` 时按指标值的 2% 计算容差；只接受 github.com / gitee.com 的公开仓库。"
+)
+
+
+def parse_repro_command(text: str) -> tuple[dict[str, Any] | None, str | None]:
+    """解析 /repro 指令，返回 (task 参数, 错误信息)。"""
+    rest = text[len("/repro"):].strip()
+    url_match = re.match(r"(https://(?:github\.com|gitee\.com)/\S+)", rest)
+    if not url_match:
+        return None, "缺少公开仓库地址（https://github.com/... 或 https://gitee.com/...）"
+    repo_url = url_match.group(1)
+    tail = rest[url_match.end():].strip()
+
+    # cmd 之后允许再跟一个 timeout=，否则会被吞进命令里
+    timeout_override: str | None = None
+    trailing_timeout = re.search(r"\s+timeout=(\d+)\s*$", tail)
+    if trailing_timeout:
+        timeout_override = trailing_timeout.group(1)
+        tail = tail[: trailing_timeout.start()].rstrip()
+
+    cmd_match = re.search(r"(?:^|\s)cmd=(.+)$", tail, re.S)
+    if not cmd_match:
+        return None, "缺少 `cmd=` 启动命令（必须放在最后）"
+    cmd_raw = cmd_match.group(1).strip()
+    head = tail[: cmd_match.start()].strip()
+
+    def grab(key: str) -> str | None:
+        match = re.search(rf"(?:^|\s){key}=(\S+)", head)
+        return match.group(1).strip() if match else None
+
+    metrics_raw = grab("metrics")
+    if not metrics_raw:
+        return None, "缺少 `metrics=` 预期指标，例如 metrics=accuracy:0.95"
+
+    metrics: dict[str, float] = {}
+    for chunk in re.split(r"[,;]", metrics_raw):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if ":" not in chunk:
+            return None, f"指标格式应为 `名字:数值`，收到 `{chunk}`"
+        name, value = chunk.split(":", 1)
+        name = name.strip()
+        if not name:
+            return None, f"指标名不能为空（`{chunk}`）"
+        try:
+            metrics[name] = float(value)
+        except ValueError:
+            return None, f"指标数值无法解析：`{chunk}`"
+    if not metrics:
+        return None, "至少需要一个预期指标"
+
+    tolerances: dict[str, float] = {}
+    tol_raw = grab("tol")
+    if tol_raw:
+        for chunk in re.split(r"[,;]", tol_raw):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            if ":" not in chunk:
+                return None, f"容差格式应为 `名字:数值`，收到 `{chunk}`"
+            name, value = chunk.split(":", 1)
+            try:
+                tolerances[name.strip()] = abs(float(value))
+            except ValueError:
+                return None, f"容差数值无法解析：`{chunk}`"
+    # 未显式给容差时默认按指标值的 2% 计（至少 1e-6）
+    for name, value in metrics.items():
+        tolerances.setdefault(name, max(abs(value) * 0.02, 1e-6))
+
+    try:
+        command = shlex.split(cmd_raw)
+    except ValueError as exc:
+        return None, f"命令解析失败：{exc}"
+    if not command:
+        return None, "`cmd=` 为空"
+
+    commit = grab("commit")
+    if commit and not re.fullmatch(r"[0-9a-fA-F]{7,64}", commit):
+        return None, "`commit=` 必须是一段十六进制 sha"
+
+    timeout_raw = timeout_override or grab("timeout")
+    timeout = 120
+    if timeout_raw:
+        try:
+            timeout = max(10, min(900, int(timeout_raw)))
+        except ValueError:
+            return None, "`timeout=` 必须是整数秒"
+
+    title = f"复现 {urlparse(repo_url).path.strip('/') or repo_url}"
+    return (
+        {
+            "title": title[:120],
+            "repo_url": repo_url,
+            "commit_sha": commit,
+            "expected_metrics": metrics,
+            "metric_tolerances": tolerances,
+            "run_command": command,
+            "timeout_seconds": timeout,
+        },
+        None,
+    )
+
+
+async def _start_repro(
+    settings: Settings,
+    graph: "ReproGraph | None",
+    spec: dict[str, Any],
+    inbound: FeishuInbound,
+) -> None:
+    task = create_task(
+        settings,
+        TaskCreate(
+            title=spec["title"],
+            repo_url=spec["repo_url"],
+            commit_sha=spec["commit_sha"],
+            expected_metrics=spec["expected_metrics"],
+            metric_tolerances=spec["metric_tolerances"],
+            run_command=spec["run_command"],
+            timeout_seconds=spec["timeout_seconds"],
+            feishu_chat_id=inbound.chat_id,
+            feishu_message_id=inbound.message_id,
+            created_by_open_id=inbound.sender_open_id,
+        ),
+    )
+    if graph is not None:
+        await graph.initialize_task(task["id"])
+    confirm_task(settings, task["id"])
+    queued = get_task(settings, task["id"])
+    await LarkCli(settings.lark_cli).send_card(
+        inbound.chat_id,
+        ack_card_json(settings, queued),
+        message_key("ack", task["id"]),
+    )
 
 
 def message_key(prefix: str, value: str) -> str:
@@ -119,6 +265,7 @@ class LarkCli:
         )
         process = await asyncio.create_subprocess_exec(
             *command,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -165,6 +312,7 @@ class FeishuBridge:
             "--as",
             "bot",
             "--quiet",
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -220,82 +368,124 @@ class FeishuBridge:
             self._stderr_task.cancel()
 
 
+async def _start_fixture(
+    settings: Settings,
+    graph: "ReproGraph | None",
+    fixture_key: str,
+    inbound: FeishuInbound,
+) -> None:
+    """创建并自动确认一条复现任务，受理卡片直接回到会话。"""
+    fixture = FIXTURES[fixture_key]
+    task = create_task(
+        settings,
+        TaskCreate(
+            title=str(fixture["title"]),
+            fixture_key=fixture_key,  # type: ignore[arg-type]
+            feishu_chat_id=inbound.chat_id,
+            feishu_message_id=inbound.message_id,
+            created_by_open_id=inbound.sender_open_id,
+        ),
+    )
+    if graph is not None:
+        await graph.initialize_task(task["id"])
+    confirm_task(settings, task["id"])
+    queued = get_task(settings, task["id"])
+    await LarkCli(settings.lark_cli).send_card(
+        inbound.chat_id,
+        ack_card_json(settings, queued),
+        message_key("ack", task["id"]),
+    )
+
+
 async def handle_feishu_message(
     settings: Settings,
     inbound: FeishuInbound,
     graph: "ReproGraph | None" = None,
 ) -> None:
     text = inbound.text.strip()
-    if text.lower() in {"/help", "/guide", "帮助", "怎么用"}:
-        client = LarkCli(settings.lark_cli)
+    lowered = text.lower()
+    client = LarkCli(settings.lark_cli)
+
+    if lowered in {"/help", "/guide", "帮助", "怎么用", "/start"}:
         await client.send_card(
             inbound.chat_id,
             guide_card_json(settings),
             message_key("guide", inbound.message_id),
         )
         return
-    if CV_PATTERN.search(text):
-        fixture = FIXTURES["cv-deep-learning"]
-        task = create_task(
-            settings,
-            TaskCreate(
-                title=str(fixture["title"]),
-                fixture_key="cv-deep-learning",
-                feishu_chat_id=inbound.chat_id,
-                feishu_message_id=inbound.message_id,
-                created_by_open_id=inbound.sender_open_id,
-            ),
-        )
-        if graph is not None:
-            await graph.initialize_task(task["id"])
-        confirm_task(settings, task["id"])
-        queued = get_task(settings, task["id"])
-        await LarkCli(settings.lark_cli).send_card(
-            inbound.chat_id,
-            task_card_json(settings, queued),
-            message_key("cv-started", task["id"]),
-        )
-        return
-    demo_match = DEMO_PATTERN.search(text)
-    if demo_match:
-        key = demo_match.group(1)
-        fixture = FIXTURES[key]
-        task = create_task(
-            settings,
-            TaskCreate(
-                title=str(fixture["title"]),
-                fixture_key=key,  # type: ignore[arg-type]
-                feishu_chat_id=inbound.chat_id,
-                feishu_message_id=inbound.message_id,
-                created_by_open_id=inbound.sender_open_id,
-            ),
-        )
-        if graph is not None:
-            await graph.initialize_task(task["id"])
-        client = LarkCli(settings.lark_cli)
+
+    if lowered in {"/status", "/tasks", "状态", "进度"}:
         await client.send_card(
             inbound.chat_id,
-            task_card_json(settings, task),
-            message_key("task-created", task["id"]),
+            tasks_card_json(settings, list_tasks(settings, 8)),
+            message_key("status", inbound.message_id),
         )
+        return
+
+    if lowered.startswith("/report") or text.startswith("报告"):
+        tasks = list_tasks(settings, 1)
+        if not tasks:
+            await client.send_markdown(
+                inbound.chat_id,
+                "还没有复现记录。发送 `/cv` 或 `/demo success` 可以先跑一条。",
+                message_key("report-empty", inbound.message_id),
+            )
+            return
+        detail = get_task(settings, tasks[0]["id"])
+        await client.send_card(
+            inbound.chat_id,
+            task_card_json(settings, detail),
+            message_key("report", inbound.message_id),
+        )
+        return
+
+    if REPRO_PATTERN.match(text):
+        spec, error = parse_repro_command(text)
+        if error or spec is None:
+            await client.send_markdown(
+                inbound.chat_id,
+                f"**/repro 参数不完整**\n{error}\n\n{REPRO_USAGE}",
+                message_key("repro-usage", inbound.message_id),
+            )
+            return
+        try:
+            await _start_repro(settings, graph, spec, inbound)
+        except Exception as exc:  # 任务参数校验失败要回到会话里，而不是 500
+            await client.send_markdown(
+                inbound.chat_id,
+                f"**/repro 创建任务失败**\n{exc}\n\n{REPRO_USAGE}",
+                message_key("repro-error", inbound.message_id),
+            )
+        return
+
+
+    if CV_PATTERN.search(text):
+        await _start_fixture(settings, graph, "cv-deep-learning", inbound)
+        return
+
+    demo_match = DEMO_PATTERN.search(text)
+    if demo_match:
+        await _start_fixture(settings, graph, demo_match.group(1), inbound)
         return
 
     repo_match = REPO_URL_PATTERN.search(text)
     if repo_match:
-        client = LarkCli(settings.lark_cli)
         await client.send_markdown(
             inbound.chat_id,
             (
                 "**已识别公开仓库**\n\n"
                 f"{repo_match.group(0)}\n\n"
-                "复现任务还需要补充 commit、论文指标和启动命令。"
-                f"请打开 Web 工作台继续填写：{settings.public_base_url}/new"
+                "直接在会话里复现，请补成一条 `/repro` 指令：\n"
+                "`/repro <仓库地址> metrics=名字:数值 cmd=<启动命令>`\n\n"
+                "示例：\n"
+                "`/repro https://github.com/octocat/Hello-World metrics=accuracy:0.95 "
+                'cmd={python} -c "print(\'accuracy=0.95\')"`\n\n'
+                "想先看效果可以发 `/demo success` 或 `/cv`。"
             ),
             message_key("repo-detected", inbound.message_id),
         )
         return
 
-    client = LarkCli(settings.lark_cli)
     await client.send_card(
         inbound.chat_id,
         guide_card_json(settings),
