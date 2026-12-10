@@ -412,7 +412,8 @@ def guide_card(settings: Settings) -> dict[str, Any]:
                 {
                     "tag": "markdown",
                     "content": (
-                        "<font color='grey'>工作台仅管理员在服务器侧使用，本会话不需要打开任何网页。</font>"
+                        "<font color='grey'>课题组成员使用飞书登录后均可打开工作台；"
+                        "成员默认只查看自己的任务，管理员可查看当前会话全部任务。</font>"
                     ),
                     "text_size": "notation",
                 },

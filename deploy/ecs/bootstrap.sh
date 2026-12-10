@@ -20,7 +20,7 @@ if [[ -z "$SITE_ADDRESS" ]]; then
     printf '无法自动识别公网 IP，请设置 SITE_ADDRESS\n' >&2
     exit 1
   fi
-  SITE_ADDRESS="reproduty.${PUBLIC_IP}.nip.io"
+  SITE_ADDRESS="reproduty.${PUBLIC_IP}.sslip.io"
 fi
 
 log() {
@@ -45,9 +45,11 @@ ln -sfn "$NODE_ROOT/bin/npm" /usr/local/bin/npm
 ln -sfn "$NODE_ROOT/bin/npx" /usr/local/bin/npx
 
 log "安装 lark-cli"
-NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
-  "$NODE_ROOT/bin/npm" install -g @larksuite/cli@1.0.100
-ln -sfn "$NODE_ROOT/bin/lark-cli" /usr/local/bin/lark-cli
+if [[ ! -x /usr/local/bin/lark-cli ]]; then
+  NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
+    "$NODE_ROOT/bin/npm" install -g @larksuite/cli@1.0.100
+  ln -sfn "$NODE_ROOT/bin/lark-cli" /usr/local/bin/lark-cli
+fi
 
 log "创建 Python 环境"
 if command -v python3.11 >/dev/null 2>&1; then
@@ -89,14 +91,18 @@ else
   printf '警告：FEISHU_APP_ID 或 FEISHU_APP_SECRET 为空，飞书事件桥不会工作\n' >&2
 fi
 
-log "安装 Caddy ${CADDY_VERSION}"
+log "安装 Caddy"
 if [[ ! -x /usr/local/bin/caddy ]]; then
-  CADDY_ARCHIVE="/tmp/caddy_${CADDY_VERSION}_linux_amd64.tar.gz"
-  curl -fL --retry 3 \
-    "https://caddyserver.com/api/download?os=linux&arch=amd64&version=${CADDY_VERSION}" \
-    -o "$CADDY_ARCHIVE"
-  tar -xzf "$CADDY_ARCHIVE" -C /usr/local/bin caddy
-  chmod +x /usr/local/bin/caddy
+  if dnf install -y caddy >/dev/null 2>&1 && [[ -x /usr/bin/caddy ]]; then
+    ln -sfn /usr/bin/caddy /usr/local/bin/caddy
+  else
+    CADDY_ARCHIVE="/tmp/caddy_${CADDY_VERSION}_linux_amd64.tar.gz"
+    curl -fL --retry 3 \
+      "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_amd64.tar.gz" \
+      -o "$CADDY_ARCHIVE"
+    tar -xzf "$CADDY_ARCHIVE" -C /usr/local/bin caddy
+    chmod +x /usr/local/bin/caddy
+  fi
 fi
 id caddy >/dev/null 2>&1 || useradd --system --home /var/lib/caddy --shell /sbin/nologin caddy
 mkdir -p /etc/caddy /var/lib/caddy
@@ -122,13 +128,14 @@ EOF
 
 log "安装 systemd 服务"
 mkdir -p "$APP_DIR/data/reports" "$APP_DIR/data/workspaces"
+sed -i 's/^REPRODUTY_FEISHU_BRIDGE_ENABLED=.*/REPRODUTY_FEISHU_BRIDGE_ENABLED=false/' \
+  "$APP_DIR/.env.production"
 install -m 0644 "$APP_DIR/deploy/ecs/reproduty.service" /etc/systemd/system/reproduty.service
 install -m 0644 "$APP_DIR/deploy/ecs/reproduty-feishu.service" /etc/systemd/system/reproduty-feishu.service
 install -m 0644 "$APP_DIR/deploy/ecs/caddy.service" /etc/systemd/system/caddy.service
 systemctl daemon-reload
-systemctl enable --now reproduty.service
-systemctl enable --now reproduty-feishu.service
-systemctl enable --now caddy.service
+systemctl enable reproduty.service reproduty-feishu.service caddy.service
+systemctl restart reproduty.service reproduty-feishu.service caddy.service
 
 log "等待服务健康检查"
 for _ in $(seq 1 30); do
