@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh ReproDuty Feishu document service grant
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/lark-cli whoami --as user
