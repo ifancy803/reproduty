@@ -237,6 +237,41 @@ curl http://127.0.0.1:8787/api/health
 `FEISHU_ALLOWED_TENANT_KEYS`，成功后写入 HttpOnly 会话 Cookie。
 未登录用户只能看到登录页，无法访问任务 API。
 
+### 飞书验收文档自动归档
+
+任务进入 `SUCCEEDED`、`FAILED`、`NEEDS_HUMAN` 或 `CANCELLED` 后，
+系统会生成统一格式的飞书云文档并写入指定 Drive 文件夹。文档记录任务发起人、
+执行计划、指标验收、执行轨迹、证据链、论文一致性和风险边界；最终报告卡、
+任务列表和任务详情页都会提供文档入口。
+
+服务端使用一次授权后的用户身份创建文档，因此飞书聊天发起的任务也能自动归档。
+在部署机完成授权：
+
+```bash
+lark-cli auth login --domain docs,drive,contact
+```
+
+生产环境配置：
+
+```dotenv
+REPRODUTY_ACCEPTANCE_DOC_ENABLED=true
+REPRODUTY_ACCEPTANCE_DOC_FOLDER_TOKEN=<Drive 文件夹 token>
+REPRODUTY_ACCEPTANCE_DOC_FOLDER_URL=<Drive 文件夹 URL>
+REPRODUTY_ACCEPTANCE_DOC_TIMEOUT_SECONDS=120
+```
+
+历史任务补档：
+
+```bash
+.venv/bin/python scripts/backfill_acceptance_docs.py
+```
+
+完整性和发起人审计：
+
+```bash
+.venv/bin/python scripts/audit_acceptance_docs.py --strict
+```
+
 ## 飞书
 
 首次使用：
