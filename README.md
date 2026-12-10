@@ -214,6 +214,7 @@ curl http://127.0.0.1:8787/api/health
 
 - [`TARGET_DEPLOYMENT_GUIDE.md`](TARGET_DEPLOYMENT_GUIDE.md)
 - [`ACCEPTANCE_REPORT.md`](ACCEPTANCE_REPORT.md)
+- [`docs/deployment/WODE_FAST_DEPLOY.md`](docs/deployment/WODE_FAST_DEPLOY.md)
 
 生成 Linux 部署包：
 
