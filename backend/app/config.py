@@ -37,6 +37,7 @@ class Settings:
     public_base_url: str
     worker_enabled: bool
     feishu_bridge_enabled: bool
+    worker_token: str
     lark_cli: str
     task_timeout_seconds: int
     max_log_bytes: int
@@ -89,6 +90,7 @@ def load_settings() -> Settings:
         or f"http://{host}:{port}",
         worker_enabled=_env_bool("REPRODUTY_WORKER_ENABLED", True),
         feishu_bridge_enabled=_env_bool("REPRODUTY_FEISHU_BRIDGE_ENABLED", False),
+        worker_token=os.getenv("REPRODUTY_WORKER_TOKEN", "").strip(),
         lark_cli=os.getenv("REPRODUTY_LARK_CLI", "lark-cli"),
         task_timeout_seconds=int(os.getenv("REPRODUTY_TASK_TIMEOUT_SECONDS", "60")),
         max_log_bytes=int(os.getenv("REPRODUTY_MAX_LOG_BYTES", "131072")),

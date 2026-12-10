@@ -6,7 +6,7 @@ import hmac
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,7 +14,8 @@ from fastapi.staticfiles import StaticFiles
 from .auth import AUTH_EXEMPT_PATHS, AuthUser, FeishuAuth, validate_auth_settings
 from .config import settings
 from .db import init_db
-from .feishu import FeishuBridge, FeishuError, handle_feishu_message
+from .feishu import FeishuBridge, FeishuError, LarkCli, handle_feishu_message
+from .feishu_cards import task_card_json
 from .fixtures import FIXTURES
 from .graph import ReproGraph
 from .isolation import validate_runner_configuration
@@ -26,18 +27,24 @@ from .models import (
     LlmProfileUpdate,
     PaperAnalysisRequest,
     TaskCreate,
+    WorkerCompleteRequest,
+    WorkerStageUpdate,
 )
 from .paper import PaperError, PaperSource, build_paper_spec, fetch_paper, paper_spec_payload
 from .permissions import can_view_task, is_admin_open_id, role_for_open_id
 from .proactive import send_startup_guide_if_due
 from .reporting import render_report
+from .reporting import extract_metrics
 from .service import (
     ServiceError,
     cancel_task,
+    claim_next_task,
+    complete_delegated_run,
     confirm_task,
     create_llm_profile,
     create_task,
     escalate_task,
+    get_run_context,
     get_task,
     get_llm_profile,
     list_llm_profiles,
@@ -48,9 +55,10 @@ from .service import (
     save_paper_spec,
     set_active_llm_profile,
     update_llm_profile,
+    update_delegated_stage,
 )
 from .state import TaskStatus
-from .utils import ensure_directories
+from .utils import ensure_directories, redact_secrets, truncate_text
 from .worker import ReproWorker
 
 
@@ -111,6 +119,16 @@ feishu_auth = FeishuAuth(settings)
 @app.middleware("http")
 async def protect_remote_api(request: Request, call_next):
     path = request.url.path
+    if path.startswith("/api/worker/"):
+        supplied = request.headers.get("X-ReproDuty-Worker-Token", "")
+        if (
+            not settings.worker_token
+            or not supplied
+            or not hmac.compare_digest(settings.worker_token, supplied)
+        ):
+            return JSONResponse(status_code=403, content={"detail": "无效的 Worker 凭据"})
+        request.state.worker_authenticated = True
+        return await call_next(request)
     if path in AUTH_EXEMPT_PATHS or not path.startswith("/api/"):
         return await call_next(request)
     if settings.auth_mode == "feishu":
@@ -192,6 +210,134 @@ def health():
         "auth_mode": settings.auth_mode,
         "llm_profile": active_llm_summary(settings),
     }
+
+
+@app.post("/api/worker/claim")
+def worker_claim():
+    claimed = claim_next_task(settings)
+    if claimed is None:
+        return Response(status_code=204)
+    task, run_id = claimed
+    return {"task": task, "run_id": run_id}
+
+
+@app.post("/api/worker/runs/{run_id}/stage")
+def worker_stage(run_id: str, payload: WorkerStageUpdate):
+    task, _ = _service_call(get_run_context, settings, run_id)
+    updated = _service_call(
+        update_delegated_stage,
+        settings,
+        run_id,
+        TaskStatus(payload.status),
+        payload.message,
+        payload.detail,
+    )
+    return {"ok": True, "task_id": task["id"], "status": updated["status"]}
+
+
+@app.post("/api/worker/runs/{run_id}/complete")
+async def worker_complete(run_id: str, payload: WorkerCompleteRequest):
+    task, _ = _service_call(get_run_context, settings, run_id)
+    if task["status"] == TaskStatus.CANCELLED.value:
+        return {"ok": True, "status": task["status"], "ignored": True}
+
+    output = truncate_text(
+        redact_secrets(payload.output),
+        settings.max_log_bytes,
+    )
+    evidence = [
+        {
+            "kind": item.kind,
+            "content": truncate_text(redact_secrets(item.content), settings.max_log_bytes),
+            "locator": item.locator,
+        }
+        for item in payload.evidence
+    ]
+    if not any(item["kind"] == "RUN_LOG" for item in evidence):
+        evidence.append(
+            {
+                "kind": "RUN_LOG",
+                "content": output or "[部署端 Worker 无输出]",
+                "locator": None,
+            }
+        )
+
+    observations = (
+        []
+        if payload.error_kind
+        else extract_metrics(
+            output,
+            task.get("expected_metrics") or {},
+            task.get("metric_tolerances") or {},
+        )
+    )
+    if payload.error_kind:
+        diagnosis = {
+            "category": payload.error_kind,
+            "confidence": 1.0,
+            "summary": (payload.error_message or payload.error_kind)[:500],
+            "evidence_snippets": [],
+            "suggestions": ["检查部署端 Worker 日志和本地运行环境"],
+            "mode": "deployment-worker",
+        }
+    else:
+        try:
+            diagnosis = await get_llm(settings).diagnose(
+                task=task,
+                exit_code=payload.exit_code,
+                timed_out=payload.timed_out,
+                log_text=output,
+                metrics=observations,
+            )
+        except Exception:
+            from .llm import RuleBasedDiagnostician
+
+            diagnosis = await RuleBasedDiagnostician().diagnose(
+                task=task,
+                exit_code=payload.exit_code,
+                timed_out=payload.timed_out,
+                log_text=output,
+                metrics=observations,
+            )
+
+    failed_metrics = any(not item["passed"] for item in observations)
+    if payload.error_kind or payload.timed_out or payload.exit_code not in (0, None):
+        target = TaskStatus.NEEDS_HUMAN
+    elif failed_metrics:
+        target = TaskStatus.FAILED
+    else:
+        target = TaskStatus.SUCCEEDED
+
+    final = _service_call(
+        complete_delegated_run,
+        settings,
+        run_id,
+        target=target,
+        exit_code=payload.exit_code,
+        duration_seconds=payload.duration_seconds,
+        failure_category=(
+            None
+            if diagnosis.get("category") == "NONE"
+            else str(diagnosis.get("category") or "REMOTE_WORKER_ERROR")
+        ),
+        diagnosis=diagnosis,
+        confidence=float(diagnosis.get("confidence", 0.5)),
+        environment_snapshot=payload.environment_snapshot,
+        evidence=evidence,
+        observations=observations,
+        commit_sha=payload.commit_sha,
+        output=output,
+    )
+    if final.get("feishu_chat_id"):
+        try:
+            await LarkCli(settings.lark_cli).send_card(
+                final["feishu_chat_id"],
+                task_card_json(settings, final),
+                f"remote-done-{final['id'][-12:]}-{run_id[-12:]}"[:50],
+            )
+        except FeishuError:
+            pass
+    return {"ok": True, "status": final["status"]}
 
 
 @app.get("/api/admin/llm/profiles")

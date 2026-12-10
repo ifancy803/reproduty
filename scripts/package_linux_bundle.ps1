@@ -25,6 +25,7 @@ try {
         --exclude=.git `
         --exclude=.env `
         --exclude=.env.production `
+        --exclude=.env.worker `
         --exclude=.venv `
         --exclude=.venv-repro `
         --exclude=.venv312 `

@@ -1,5 +1,6 @@
 .env
 .env.production
+.env.worker
 .venv/
 .venv312/
 .venv-repro/
@@ -27,6 +28,7 @@ backend/dist/
 frontend/*.tsbuildinfo
 frontend/vite.config.js
 frontend/vite.config.d.ts
+docs/acceptance/rendered/
 *.log
 .DS_Store
 Thumbs.db
