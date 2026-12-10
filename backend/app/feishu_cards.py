@@ -183,6 +183,30 @@ def _column_set(tiles: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _console_url(settings: Settings, path: str = "/") -> str:
+    return f"{settings.public_base_url.rstrip('/')}/{path.lstrip('/')}"
+
+
+def _console_button(
+    settings: Settings,
+    *,
+    path: str = "/",
+    label: str = "打开科研复现工作台",
+    button_type: str = "primary",
+) -> dict[str, Any]:
+    return {
+        "tag": "button",
+        "text": {"tag": "plain_text", "content": label},
+        "type": button_type,
+        "behaviors": [
+            {
+                "type": "open_url",
+                "default_url": _console_url(settings, path),
+            }
+        ],
+    }
+
+
 def result_card(settings: Settings, task: dict[str, Any]) -> dict[str, Any]:
     """任务完成后的详细复现报告卡片（飞书端唯一交付面）。"""
     label, color = _label(task)
@@ -246,6 +270,11 @@ def result_card(settings: Settings, task: dict[str, Any]) -> dict[str, Any]:
         {"tag": "markdown", "content": _diagnosis_block(task)},
         {"tag": "markdown", "content": "**执行证据**"},
         {"tag": "markdown", "content": _evidence_block(task)},
+        _console_button(
+            settings,
+            path=f"/tasks/{task['id']}",
+            label="查看任务详情与完整日志",
+        ),
         {
             "tag": "markdown",
             "content": (
@@ -306,13 +335,19 @@ def progress_card(settings: Settings, task: dict[str, Any], elapsed: float | Non
                     "tag": "markdown",
                     "content": f"**当前动作**\n{task.get('status_detail') or '执行中'}",
                 },
+                _console_button(
+                    settings,
+                    path=f"/tasks/{task['id']}",
+                    label="在控制台查看实时任务",
+                    button_type="default",
+                ),
             ],
         },
     }
 
 
 def ack_card(settings: Settings, task: dict[str, Any]) -> dict[str, Any]:
-    """任务受理卡片：告诉用户已开始，无需打开任何控制台。"""
+    """任务受理卡片：告诉用户已开始，并提供控制台入口。"""
     label, color = _label(task)
     metrics = task.get("expected_metrics") or {}
     metric_text = "\n".join(f"- `{name}` = {_fmt(value)}" for name, value in metrics.items()) or "- 无"
@@ -331,7 +366,10 @@ def ack_card(settings: Settings, task: dict[str, Any]) -> dict[str, Any]:
             "elements": [
                 {
                     "tag": "markdown",
-                    "content": "任务已进入执行队列，进度与报告都会在本会话推送，无需打开工作台。",
+                    "content": (
+                        "任务已进入执行队列，进度与报告都会在本会话推送；"
+                        "也可以打开控制台查看完整轨迹和日志。"
+                    ),
                 },
                 {
                     "tag": "div",
@@ -341,6 +379,11 @@ def ack_card(settings: Settings, task: dict[str, Any]) -> dict[str, Any]:
                         {"is_short": False, "text": {"tag": "lark_md", "content": f"**预期指标**\n{metric_text}"}},
                     ],
                 },
+                _console_button(
+                    settings,
+                    path=f"/tasks/{task['id']}",
+                    label="打开任务控制台",
+                ),
             ],
         },
     }
@@ -367,7 +410,10 @@ def tasks_card(settings: Settings, tasks: list[dict[str, Any]]) -> dict[str, Any
             "direction": "vertical",
             "padding": "12px 12px 16px 12px",
             "vertical_spacing": "6px",
-            "elements": [{"tag": "markdown", "content": content}],
+            "elements": [
+                {"tag": "markdown", "content": content},
+                _console_button(settings, path="/tasks", label="打开任务记录"),
+            ],
         },
     }
 
@@ -417,6 +463,7 @@ def guide_card(settings: Settings) -> dict[str, Any]:
                     ),
                     "text_size": "notation",
                 },
+                _console_button(settings, path="/", label="打开科研复现工作台"),
             ],
         },
     }
@@ -516,6 +563,13 @@ def draft_card(settings: Settings, draft: dict[str, Any]) -> dict[str, Any]:
             ),
             "text_size": "notation",
         }
+    )
+    elements.append(
+        _console_button(
+            settings,
+            path="/",
+            label="打开工作台查看任务与控制台",
+        )
     )
     return {
         "schema": "2.0",
