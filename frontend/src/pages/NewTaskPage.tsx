@@ -20,6 +20,7 @@ export default function NewTaskPage() {
   const [tolerance, setTolerance] = useState("0.01");
   const [setupCommands, setSetupCommands] = useState("");
   const [command, setCommand] = useState("{python} main.py");
+  const [smokeCommand, setSmokeCommand] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
@@ -52,6 +53,10 @@ export default function NewTaskPage() {
                 .filter(Boolean)
                 .map((line) => line.split(/\s+/)),
               run_command: command.trim().split(/\s+/),
+              smoke_command: smokeCommand
+                .trim()
+                .split(/\s+/)
+                .filter(Boolean),
             };
       const task = await api.createTask(payload);
       navigate(`/tasks/${task.id}`);
@@ -155,6 +160,14 @@ export default function NewTaskPage() {
                 value={command}
                 onChange={(event) => setCommand(event.target.value)}
                 placeholder="{python} main.py"
+              />
+            </label>
+            <label className="span-2">
+              冒烟命令（可选）
+              <input
+                value={smokeCommand}
+                onChange={(event) => setSmokeCommand(event.target.value)}
+                placeholder="留空自动执行 Python 语法编译检查"
               />
             </label>
             <label className="span-2">

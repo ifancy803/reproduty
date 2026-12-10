@@ -27,6 +27,7 @@ class TaskCreate(BaseModel):
     metric_tolerances: dict[str, float] = Field(default_factory=dict)
     setup_commands: list[list[str]] = Field(default_factory=list)
     run_command: list[str] = Field(default_factory=list)
+    smoke_command: list[str] = Field(default_factory=list)
     timeout_seconds: int = Field(default=60, ge=1, le=900)
     feishu_chat_id: str | None = None
     feishu_message_id: str | None = None
@@ -84,7 +85,10 @@ class TaskCreate(BaseModel):
             if not math.isfinite(tolerance) or tolerance < 0:
                 raise ValueError(f"指标 {name} 的容差必须是非负有限数值")
 
-        for command in [*self.setup_commands, self.run_command]:
+        command_groups: list[list[str]] = [*self.setup_commands, self.run_command]
+        if self.smoke_command:
+            command_groups.append(self.smoke_command)
+        for command in command_groups:
             if not command or any(not str(item).strip() for item in command):
                 raise ValueError("命令及命令参数不能为空")
             if any("\x00" in str(item) for item in command):

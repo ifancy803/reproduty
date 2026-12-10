@@ -12,7 +12,13 @@ from .config import Settings
 from .consistency import consistency_summary, match_paper_spec, scan_repository
 from .llm import LLMClient, RuleBasedDiagnostician, get_llm
 from .reporting import extract_metrics, write_report
-from .runner import LocalTrustedRunner, RunnerError, RunnerSetupError, RunnerResult
+from .runner import (
+    LocalTrustedRunner,
+    RunnerError,
+    RunnerResult,
+    RunnerSetupError,
+    RunnerSmokeError,
+)
 from .service import (
     add_evidence,
     add_metric_observations,
@@ -225,6 +231,35 @@ class ReproGraph:
                 "error": {"kind": "SETUP_FAILED", "message": str(exc)},
                 "consistency": consistency,
             }
+        except RunnerSmokeError as exc:
+            if exc.runner_result.commit_sha:
+                update_task_commit(
+                    self.settings,
+                    task["id"],
+                    exc.runner_result.commit_sha,
+                )
+            update_run_path(self.settings, state["run_id"], exc.runner_result.workspace)
+            consistency = await self._check_consistency(
+                state["run_id"],
+                task["id"],
+                exc.runner_result.workspace / "repository",
+            )
+            output = exc.command_result.output or "冒烟验证失败"
+            add_evidence(
+                self.settings,
+                state["run_id"],
+                "SMOKE_LOG",
+                truncate_text(redact_secrets(output), self.settings.max_log_bytes),
+            )
+            return {
+                "output": output,
+                "exit_code": exc.command_result.exit_code,
+                "timed_out": exc.command_result.timed_out,
+                "duration_seconds": exc.command_result.duration_seconds,
+                "environment_snapshot": exc.runner_result.environment_snapshot,
+                "error": {"kind": "SMOKE_FAILED", "message": str(exc)},
+                "consistency": consistency,
+            }
         except RunnerError as exc:
             add_evidence(self.settings, state["run_id"], "RUNNER_ERROR", str(exc))
             return {
@@ -254,6 +289,16 @@ class ReproGraph:
         if result.commit_sha:
             update_task_commit(self.settings, task["id"], result.commit_sha)
         update_run_path(self.settings, state["run_id"], result.workspace)
+        if result.smoke_result is not None:
+            add_evidence(
+                self.settings,
+                state["run_id"],
+                "SMOKE_LOG",
+                truncate_text(
+                    redact_secrets(result.smoke_result.output or "[冒烟验证通过，无输出]"),
+                    self.settings.max_log_bytes,
+                ),
+            )
         consistency = await self._check_consistency(
             state["run_id"],
             task["id"],

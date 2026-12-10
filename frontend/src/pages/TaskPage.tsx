@@ -207,6 +207,7 @@ export default function TaskPage() {
             <div><span className="section-kicker">PLAN & POLICY</span><h3>执行计划</h3></div>
           </div>
           <div className="plan-row"><span>运行命令</span><code>{task.run_command.join(" ") || "—"}</code></div>
+          <div className="plan-row"><span>冒烟命令</span><code>{task.smoke_command.join(" ") || "自动语法检查"}</code></div>
           <div className="plan-row"><span>超时限制</span><strong>{task.timeout_seconds} 秒</strong></div>
           <div className="plan-row"><span>预期指标</span><strong>
             {Object.entries(task.expected_metrics).map(([key, value]) => `${key}=${value}`).join(" · ")}

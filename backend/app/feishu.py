@@ -44,7 +44,7 @@ REPRO_PATTERN = re.compile(r"^/repro\b", re.IGNORECASE)
 REPRO_USAGE = (
     "**用法**\n"
     "`/repro <仓库地址> metrics=名字:数值[,名字:数值] cmd=<启动命令> "
-    "[tol=名字:数值] [commit=<sha>] [timeout=秒] [paper=<论文URL>]`\n\n"
+    "[tol=名字:数值] [commit=<sha>] [timeout=秒] [paper=<论文URL>] [smoke=<冒烟命令>]`\n\n"
     "**示例**\n"
     "`/repro https://github.com/octocat/Hello-World metrics=accuracy:0.95 "
     'cmd={python} -c "print(\'accuracy=0.95\')"`\n\n'
@@ -137,6 +137,16 @@ def parse_repro_command(text: str) -> tuple[dict[str, Any] | None, str | None]:
     if paper_url and not re.match(r"^https?://\S+$", paper_url, re.IGNORECASE):
         return None, "`paper=` 必须是 http(s) 论文地址"
 
+    smoke_match = re.search(r'(?:^|\s)smoke=(?:"([^"]+)"|(\S+))', head)
+    smoke_command: list[str] = []
+    if smoke_match:
+        smoke_raw = (smoke_match.group(1) or smoke_match.group(2)).strip()
+        try:
+            smoke_command = shlex.split(smoke_raw)
+        except ValueError as exc:
+            return None, f"`smoke=` 命令解析失败：{exc}"
+        head = head[: smoke_match.start()] + " " + head[smoke_match.end() :]
+
     timeout_raw = timeout_override or grab("timeout")
     timeout = 120
     if timeout_raw:
@@ -154,6 +164,7 @@ def parse_repro_command(text: str) -> tuple[dict[str, Any] | None, str | None]:
             "expected_metrics": metrics,
             "metric_tolerances": tolerances,
             "run_command": command,
+            "smoke_command": smoke_command,
             "timeout_seconds": timeout,
             "paper_url": paper_url,
         },
@@ -177,6 +188,7 @@ async def _start_repro(
             expected_metrics=spec["expected_metrics"],
             metric_tolerances=spec["metric_tolerances"],
             run_command=spec["run_command"],
+            smoke_command=spec.get("smoke_command") or [],
             timeout_seconds=spec["timeout_seconds"],
             feishu_chat_id=inbound.chat_id,
             feishu_message_id=inbound.message_id,

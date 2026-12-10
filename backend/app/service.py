@@ -26,8 +26,14 @@ def _run_id() -> str:
 
 def _row_to_task(row: Any) -> dict[str, Any]:
     task = dict(row)
-    for key in ("expected_metrics", "metric_tolerances", "setup_commands", "run_command"):
-        task[key] = json_loads(task.get(key), [] if key.endswith("commands") else {})
+    for key in (
+        "expected_metrics",
+        "metric_tolerances",
+        "setup_commands",
+        "run_command",
+        "smoke_command",
+    ):
+        task[key] = json_loads(task.get(key), [] if key.endswith("command") else {})
     return task
 
 
@@ -59,9 +65,9 @@ def create_task(settings: Settings, payload: TaskCreate) -> dict[str, Any]:
             INSERT INTO tasks (
                 id, title, fixture_key, repo_url, paper_url, commit_sha,
                 expected_metrics, metric_tolerances, setup_commands, run_command,
-                timeout_seconds, status, status_detail, created_by_open_id,
+                smoke_command, timeout_seconds, status, status_detail, created_by_open_id,
                 feishu_chat_id, feishu_message_id, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task_id,
@@ -74,6 +80,7 @@ def create_task(settings: Settings, payload: TaskCreate) -> dict[str, Any]:
                 json_dumps(data["metric_tolerances"]),
                 json_dumps(data["setup_commands"]),
                 json_dumps(data["run_command"]),
+                json_dumps(data["smoke_command"]),
                 data["timeout_seconds"],
                 TaskStatus.DRAFT.value,
                 "等待用户确认执行计划",

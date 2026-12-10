@@ -76,6 +76,7 @@ export interface TaskDetail extends TaskSummary {
   status_detail?: string;
   timeout_seconds: number;
   run_command: string[];
+  smoke_command: string[];
   setup_commands: string[][];
   events: TaskEvent[];
   runs: Run[];

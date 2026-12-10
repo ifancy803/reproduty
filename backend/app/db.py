@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     metric_tolerances TEXT NOT NULL,
     setup_commands TEXT NOT NULL,
     run_command TEXT NOT NULL,
+    smoke_command TEXT NOT NULL,
     timeout_seconds INTEGER NOT NULL,
     status TEXT NOT NULL,
     status_detail TEXT,
@@ -131,6 +132,14 @@ def init_db(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with connect(db_path) as connection:
         connection.executescript(SCHEMA)
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
+        }
+        if "smoke_command" not in columns:
+            connection.execute(
+                "ALTER TABLE tasks ADD COLUMN smoke_command TEXT NOT NULL DEFAULT '[]'"
+            )
 
 
 @contextmanager
