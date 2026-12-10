@@ -107,7 +107,10 @@ def _safe_environment(snapshot: Any) -> dict[str, Any] | None:
         "commit_sha",
         "worker_id",
     )
-    return {key: snapshot[key] for key in allowed if key in snapshot}
+    safe = {key: snapshot[key] for key in allowed if key in snapshot}
+    if "python" in safe:
+        safe["python"] = re.split(r"[\\/]", str(safe["python"]))[-1]
+    return safe
 
 
 def _safe_evidence_content(item: dict[str, Any]) -> str:
