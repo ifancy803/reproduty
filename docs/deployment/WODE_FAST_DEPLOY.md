@@ -1,56 +1,82 @@
-# 沃德组织最快部署指南
+# 沃德组织整套迁移与最快部署指南
 
-> 适用场景：当前 Happy 组织中的 `科研复刻Agent` 仅用于开发测试，需要把系统部署到沃德组织，并因当前账号权限有限而创建新的飞书自建应用。
+> 适用场景：当前 Happy 组织中的 `科研复刻Agent` 仅用于开发测试。最终需要把
+> **整套智能体、控制台、Worker、数据库和验收文档能力全部迁移到沃德组织与目标部署机**，
+> 同时继续使用现有阿里云公网 IP 作为沃德控制台的公网入口。
 
 ## 0. 先看结论
 
 不要在沃德组织复用 Happy 组织的 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 或
 `tenant_key`。飞书自建应用属于创建它的组织，跨组织不能直接复用。
 
+最终采用的不是“ECS 控制面 + 远端 Worker”，而是：
+
+```text
+飞书客户端
+  │ HTTPS
+  ▼
+阿里云公网 IP 101.37.12.137
+沃德专用域名：reproduty-wode.101.37.12.137.sslip.io
+  │ 仅保留 Caddy + SSH/WireGuard 反向代理
+  ▼
+沃德目标部署机
+  ├─ FastAPI 控制台
+  ├─ 飞书事件 sidecar
+  ├─ SQLite、日志、证据和云文档记录
+  └─ 本机受控执行器（真实训练与评估）
+```
+
+阿里云公网 IP 绑定在 ECS 上，不能通过修改 `.env` 自动“搬到”另一台机器。保留现有
+公网地址最简单、最稳定的方法是：
+
+1. 将整套应用部署到沃德目标机。
+2. 目标机只监听 `127.0.0.1:8787`。
+3. 目标机主动建立到阿里云 ECS 的安全反向隧道。
+4. 阿里云 ECS 只保留现有 Caddy，将 HTTPS 请求转发给隧道。
+
+这样沃德控制台使用同一个阿里云公网 IP，但拥有独立域名，不影响当前 Happy 开发测试
+环境：
+
+```text
+https://reproduty-wode.101.37.12.137.sslip.io
+```
+
+现有 Happy 环境继续使用：
+
+```text
+https://reproduty.101.37.12.137.sslip.io
+```
+
 沃德组织需要完成一套独立配置：
 
 1. 新建沃德自建应用 `科研复刻Agent`。
-2. 使用沃德应用凭证启动一套独立的 ReproDuty 控制面。
-3. 将沃德成员 OAuth 登录、机器人事件和验收文档文件夹绑定到新租户。
-4. 训练任务由目标部署机 Worker 执行。
-
-推荐拓扑：
-
-```text
-沃德飞书
-  │ 网页应用 OAuth / 机器人长连接
-  ▼
-公网 HTTPS 控制面（FastAPI + lark-cli sidecar + SQLite）
-  ▲
-  │ 出站 HTTPS + Worker Token
-  │
-目标部署机 Worker（GPU/CPU 训练、评估、回传日志）
-```
-
-控制面只保存状态、日志、证据和云文档链接，不在 ECS 上训练。目标部署机只需能够
-出站访问控制面，不需要开放公网端口。
+2. 在沃德目标机运行完整 ReproDuty，包括控制台、sidecar 和本地执行器。
+3. 将沃德成员 OAuth、机器人事件和验收文档文件夹绑定到新租户。
+4. 阿里云 ECS 迁移完成后不再运行 ReproDuty，只承担公网入口。
 
 ## 1. 选择最省事的部署方式
 
-### 方式 A：目标 Linux 机有公网 80/443（一台机器完成）
+### 本次采用：目标机跑全套 + 阿里云独立域名反向隧道
 
-适合目标机本身有公网 IP，或学校能把一个 HTTPS 域名反向代理到该机器。
+适合：
 
-- 控制面和 Worker 都在这台机器。
-- 配置简单，不依赖额外 ECS。
-- `REPRODUTY_WORKER_ENABLED=true`，任务在本机受控执行器运行。
+- 目标机通过 dsh harness、SSH 或内网管理。
+- 不能给目标机单独分配公网 IP。
+- 必须继续使用当前阿里云公网 IP。
 
-### 方式 B：目标机只有内网/SSH（推荐当前实施）
+最终配置：
 
-适合目标机只能通过 dsh harness、SSH 或内网访问。
+- 目标机：运行控制台、sidecar、SQLite 和本地 Worker。
+- ECS：Caddy 增加沃德专用域名，通过反向隧道转发到目标机。
+- 两个组织使用不同的 sslip.io 域名和不同飞书 App，不会串租户。
+- `REPRODUTY_WORKER_ENABLED=true`。
+- 不再需要单独的 `.env.worker` 或 `reproduty-worker.service`。
 
-- 公网控制面部署在一台可访问的 Linux 主机。
-- 目标机只安装 Worker。
-- 控制面 `REPRODUTY_WORKER_ENABLED=false`。
-- 目标机通过出站 HTTPS 领取任务并执行。
+### 备选：阿里云 EIP 直接绑定到目标机
 
-如果目标机没有对飞书客户端可达的 HTTPS 地址，必须使用方式 B；仅 SSH 可达的地址
-不能作为飞书网页应用主页，也不能作为 OAuth 回调。
+仅当目标机与 ECS 属于同一云账号、同一地域，且目标机可以直接承接公网 EIP 时使用。
+绑定期间原 ECS 会失去该公网 IP，飞书会出现短暂不可用。普通课题组网络通常不适合
+这个方案，优先使用反向隧道。
 
 ## 2. 实施前需要准备
 
@@ -63,31 +89,52 @@
 
 如果只能使用普通员工账号，不能完成新应用的发布、权限申请和可用范围设置。
 
-### 2.2 服务器侧
+### 2.2 沃德目标部署机
 
-控制面最低配置：
+目标机需要运行整套系统：
 
 - Linux x86_64。
 - 2 vCPU、2 GiB 内存、20 GiB 磁盘。
 - Python 3.11+、Git、curl。
-- 公网 IPv4，开放 TCP `80`、`443`。
-- 一个能够被飞书客户端访问的 HTTPS 地址。
+- 能够出站访问阿里云 ECS、GitHub、Gitee 和 PyPI。
+- 不需要公网 IP，也不需要开放入站端口。
+- 若要执行 GPU 项目，提前安装正确的 NVIDIA 驱动。
 
-没有自有域名时，可先用 `sslip.io`：
+### 2.3 阿里云公网入口
+
+继续使用当前 ECS 公网 IP `101.37.12.137`，沃德环境使用独立域名：
 
 ```text
-https://reproduty.<公网IP>.sslip.io
+https://reproduty-wode.101.37.12.137.sslip.io
+```
+
+需准备：
+
+- 阿里云安全组允许 TCP `22`、`443`。
+- ECS 上现有 Caddy 和 Happy 开发环境保留，不停止现有 `reproduty` 服务。
+- 目标机能够 SSH 到 ECS。
+- 沃德隧道使用 ECS 的 `127.0.0.1:8788`，现有 Happy 服务继续占用 `8787`。
+
+如果已有课题组自有域名，保持不变即可：
+
+```text
+https://reproduty-wode.101.37.12.137.sslip.io
 ```
 
 `nip.io` 可能被飞书 OAuth 拒绝，不要使用。
 
-### 2.3 目标 Worker 侧
+### 2.4 数据迁移范围
 
-- Linux 或 Windows 10/11。
-- Python 3.11+。
-- Git。
-- 能够访问 GitHub、Gitee、PyPI 和控制面 HTTPS。
-- 若要训练 GPU 项目，宿主机需要提前安装正确的 NVIDIA 驱动。
+本次操作迁移的是**整套应用能力**，不是强制迁移 Happy 开发测试数据：
+
+- 迁移：源码、前端构建、后端、飞书 sidecar、Worker、数据库结构、配置模板和部署脚本。
+- 建议不迁移：Happy 开发阶段的 `data/reproduty.db`、工作区、旧任务和旧云文档链接。
+- 如必须保留开发任务，可迁移 `data/reproduty.db` 和 `data/reports`；旧验收文档位于
+  Happy 组织，沃德服务账号无法直接接管。
+- `data/workspaces` 可能包含大量依赖和模型文件，通常不需要迁移。
+
+从干净数据库开始可避免旧的 Happy `open_id`、会话、任务归属和云文档权限混入沃德正式
+环境。
 
 ## 3. 在沃德组织创建新智能体
 
@@ -116,7 +163,7 @@ FEISHU_APP_SECRET=xxx
 网页应用的 PC 主页和移动端主页稍后填写：
 
 ```text
-https://reproduty.<沃德域名或公网地址>
+https://reproduty-wode.101.37.12.137.sslip.io
 ```
 
 ### 3.2 添加权限
@@ -164,12 +211,12 @@ card.action.trigger
 在网页应用与安全设置中填写：
 
 ```text
-桌面端主页：https://reproduty.<沃德域名或公网地址>
-移动端主页：https://reproduty.<沃德域名或公网地址>
+桌面端主页：https://reproduty-wode.101.37.12.137.sslip.io
+移动端主页：https://reproduty-wode.101.37.12.137.sslip.io
 OAuth 重定向 URL：
-https://reproduty.<沃德域名或公网地址>/api/auth/feishu/callback
+https://reproduty-wode.101.37.12.137.sslip.io/api/auth/feishu/callback
 H5 可信域名：
-reproduty.<沃德域名或公网地址>
+reproduty-wode.101.37.12.137.sslip.io
 ```
 
 三个地址的协议、域名和路径必须完全一致。
@@ -184,7 +231,7 @@ reproduty.<沃德域名或公网地址>
 提交沃德组织管理员审核并发布。发布前，网页应用主页、OAuth 回调和机器人能力必须
 全部已配置。
 
-## 4. 准备控制面机器
+## 4. 准备沃德目标机应用目录
 
 以下命令以 Linux 为例。目标路径固定使用 `/opt/reproduty`，可以减少环境变量和
 systemd 配置的修改。
@@ -207,7 +254,7 @@ sudo git pull --ff-only origin main
 
 不要使用 `git reset --hard`。如果机器上已有未提交改动，先备份再处理。
 
-## 5. 初始化沃德飞书 CLI
+## 5. 在目标机初始化沃德飞书 CLI
 
 安装 `lark-cli`：
 
@@ -307,12 +354,12 @@ DEEPSEEK_MODEL=deepseek-chat
 REPRODUTY_PROJECT_ROOT=/opt/reproduty
 REPRODUTY_HOST=127.0.0.1
 REPRODUTY_PORT=8787
-REPRODUTY_PUBLIC_BASE_URL=https://reproduty.<沃德域名或公网地址>
+REPRODUTY_PUBLIC_BASE_URL=https://reproduty-wode.101.37.12.137.sslip.io
 REPRODUTY_COOKIE_SECURE=true
 
 FEISHU_APP_ID=<沃德新应用 App ID>
 FEISHU_APP_SECRET=<沃德新应用 App Secret>
-FEISHU_REDIRECT_URI=https://reproduty.<沃德域名或公网地址>/api/auth/feishu/callback
+FEISHU_REDIRECT_URI=https://reproduty-wode.101.37.12.137.sslip.io/api/auth/feishu/callback
 FEISHU_ALLOWED_TENANT_KEYS=<沃德 tenant_key>
 REPRODUTY_ADMIN_OPEN_IDS=<沃德管理员 open_id，多个用逗号分隔>
 
@@ -322,8 +369,7 @@ REPRODUTY_LLM_SECRET_KEY=<至少 32 字节随机串>
 REPRODUTY_ACCESS_TOKEN=<sidecar 内部随机串>
 
 REPRODUTY_FEISHU_BRIDGE_ENABLED=false
-REPRODUTY_WORKER_ENABLED=false
-REPRODUTY_WORKER_TOKEN=<独立 Worker 长随机 Token>
+REPRODUTY_WORKER_ENABLED=true
 REPRODUTY_LARK_CLI=/usr/local/bin/lark-cli
 
 REPRODUTY_ACCEPTANCE_DOC_ENABLED=true
@@ -339,50 +385,69 @@ python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-如果控制面和训练在同一台目标机，并且该机器有公网 HTTPS，可设置：
+本方案由目标机同时运行控制面和执行器，因此必须设置：
 
 ```dotenv
 REPRODUTY_WORKER_ENABLED=true
 ```
 
-如果采用独立的公网控制面 + 目标 Worker，保持：
+## 8. 在目标机启动整套应用
 
-```dotenv
-REPRODUTY_WORKER_ENABLED=false
+本节所有命令都在沃德目标机运行。目标是完整替代 ECS 上的 ReproDuty 应用。
+
+### 8.1 安装依赖
+
+RHEL / Alibaba Cloud Linux：
+
+```bash
+sudo dnf install -y ca-certificates curl git python3 python3-pip
+sudo npm install -g @larksuite/cli@1.0.100
 ```
 
-## 8. 启动控制面
+Ubuntu / Debian：
 
-Alibaba Cloud Linux / RHEL 系：
+```bash
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl git python3 python3-venv python3-pip
+sudo npm install -g @larksuite/cli@1.0.100
+```
+
+### 8.2 安装 Python 环境
 
 ```bash
 cd /opt/reproduty
-sudo SITE_ADDRESS='reproduty.<沃德域名或公网地址>' \
-  bash deploy/ecs/bootstrap.sh
+python3.11 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip setuptools wheel
+PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+  .venv/bin/python -m pip install ./backend
 ```
 
-如果目标系统不是 `dnf` 系列，改用 Python 环境、Caddy/Nginx HTTPS 反向代理和
-systemd 手工安装；关键是：
+### 8.3 启动后端与飞书 sidecar
 
-```text
-HTTPS 443 → Caddy/Nginx → 127.0.0.1:8787
-```
-
-检查：
+目标机不再安装 Caddy；公网 TLS 由阿里云 ECS 处理。
 
 ```bash
-sudo systemctl status reproduty reproduty-feishu caddy --no-pager
-curl -fsS http://127.0.0.1:8787/api/health
-curl -fsS https://reproduty.<沃德域名或公网地址>/api/health
+sudo install -m 0644 deploy/ecs/reproduty.service \
+  /etc/systemd/system/reproduty.service
+sudo install -m 0644 deploy/ecs/reproduty-feishu.service \
+  /etc/systemd/system/reproduty-feishu.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now reproduty reproduty-feishu
 ```
 
-期望包含：
+本机检查：
+
+```bash
+curl -fsS http://127.0.0.1:8787/api/health
+```
+
+应包含：
 
 ```json
 {
   "ok": true,
   "auth_mode": "feishu",
-  "worker_enabled": false,
+  "worker_enabled": true,
   "feishu_bridge_enabled": false,
   "acceptance_docs": {
     "enabled": true,
@@ -391,91 +456,174 @@ curl -fsS https://reproduty.<沃德域名或公网地址>/api/health
 }
 ```
 
-## 9. 部署目标机 Worker
+`worker_enabled=true` 表示训练就在这台沃德目标机执行，不再使用独立 Worker。
 
-### 9.1 Linux 目标机
+## 9. 用阿里云公网 IP 暴露沃德控制台
 
-```bash
-sudo mkdir -p /opt/reproduty
-sudo git clone --depth 1 --branch main \
-  https://github.com/ifancy803/reproduty.git /opt/reproduty
+### 9.1 为什么不能直接把公网 IP 填到目标机
 
-cd /opt/reproduty
-python3.11 -m venv .venv
-.venv/bin/python -m pip install \
-  -i https://pypi.tuna.tsinghua.edu.cn/simple ./backend
+`101.37.12.137` 是绑定在阿里云 ECS 上的公网地址。目标机不能仅在
+`REPRODUTY_PUBLIC_BASE_URL` 中填写这个 IP 就接收公网流量。
 
-cp .env.worker.example .env.worker
-chmod 600 .env.worker
-nano .env.worker
+本次方案是在同一个公网 IP 下新增沃德专用子域名：
+
+```text
+https://reproduty-wode.101.37.12.137.sslip.io
 ```
 
-填写：
+它和现有 Happy 开发域名解析到同一个公网 IP，但由 Caddy 使用不同 Host 转发：
 
-```dotenv
-REPRODUTY_PROJECT_ROOT=/opt/reproduty
-REPRODUTY_WORKER_CONTROL_URL=https://reproduty.<沃德域名或公网地址>
-REPRODUTY_WORKER_TOKEN=<与控制面完全一致>
-REPRODUTY_WORKER_ID=wode-lab-gpu-01
-REPRODUTY_WORKER_POLL_SECONDS=3
+```text
+Happy:
+reproduty.101.37.12.137.sslip.io
+  → ECS 127.0.0.1:8787
+
+Wode:
+reproduty-wode.101.37.12.137.sslip.io
+  → ECS 127.0.0.1:8788
+  → SSH 反向隧道
+  → 沃德目标机 127.0.0.1:8787
 ```
 
-启动：
+现有 Happy 开发测试环境不需要停机。
+
+### 9.2 在 ECS 增加沃德域名
+
+先备份 Caddy 配置：
 
 ```bash
-chmod +x deploy/worker/reproduty-worker.service
-mkdir -p /opt/reproduty/data
-useradd --system --home /opt/reproduty --shell /sbin/nologin reproduty || true
-chown -R reproduty:reproduty /opt/reproduty/data
+sudo cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-wode
+```
 
-sudo install -m 0644 deploy/worker/reproduty-worker.service \
-  /etc/systemd/system/reproduty-worker.service
+在 Caddyfile 末尾追加：
+
+```caddyfile
+https://reproduty-wode.101.37.12.137.sslip.io {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8788
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+}
+```
+
+验证并重载：
+
+```bash
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+```
+
+不要删除原有 `reproduty.101.37.12.137.sslip.io` 配置。
+
+### 9.3 建立目标机到 ECS 的反向隧道
+
+在沃德目标机生成专用密钥：
+
+```bash
+sudo ssh-keygen -t ed25519 \
+  -f /root/.ssh/reproduty-wode-edge \
+  -N '' \
+  -C 'reproduty-wode-edge'
+```
+
+将公钥加入 ECS 的 `root` 授权列表：
+
+```bash
+sudo cat /root/.ssh/reproduty-wode-edge.pub
+```
+
+在 ECS 上将该公钥追加到：
+
+```text
+/root/.ssh/authorized_keys
+```
+
+回到目标机，预置 ECS Host Key：
+
+```bash
+sudo mkdir -p /root/.ssh
+sudo chmod 700 /root/.ssh
+sudo ssh-keyscan -H 101.37.12.137 >> /root/.ssh/known_hosts
+```
+
+测试隧道：
+
+```bash
+ssh -NT \
+  -i /root/.ssh/reproduty-wode-edge \
+  -R 127.0.0.1:8788:127.0.0.1:8787 \
+  root@101.37.12.137
+```
+
+另开一个终端，在 ECS 检查：
+
+```bash
+curl -fsS http://127.0.0.1:8788/api/health
+```
+
+成功后按 `Ctrl+C`，将隧道安装为 systemd 服务。目标机创建：
+
+```bash
+sudo tee /etc/systemd/system/reproduty-edge-tunnel.service >/dev/null <<'EOF'
+[Unit]
+Description=ReproDuty Wode edge reverse tunnel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -NT \
+  -o ExitOnForwardFailure=yes \
+  -o ServerAliveInterval=30 \
+  -o ServerAliveCountMax=3 \
+  -i /root/.ssh/reproduty-wode-edge \
+  -R 127.0.0.1:8788:127.0.0.1:8787 \
+  root@101.37.12.137
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 sudo systemctl daemon-reload
-sudo systemctl enable --now reproduty-worker
-sudo journalctl -u reproduty-worker -f
+sudo systemctl enable --now reproduty-edge-tunnel
+sudo journalctl -u reproduty-edge-tunnel -f
 ```
 
-### 9.2 Windows 目标机
+### 9.4 公网检查
 
-```powershell
-git clone --depth 1 --branch main `
-  https://github.com/ifancy803/reproduty.git D:\reproduty
-
-cd D:\reproduty
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install `
-  -i https://pypi.tuna.tsinghua.edu.cn/simple .\backend
-
-Copy-Item .env.worker.example .env.worker
-notepad .env.worker
-.\scripts\run_remote_worker.ps1
+```bash
+curl -fsS \
+  https://reproduty-wode.101.37.12.137.sslip.io/api/health \
+  | python3 -m json.tool
 ```
 
-Windows 的 `.env.worker` 中必须写：
+打开：
 
-```dotenv
-REPRODUTY_PROJECT_ROOT=D:\reproduty
-REPRODUTY_WORKER_CONTROL_URL=https://reproduty.<沃德域名或公网地址>
-REPRODUTY_WORKER_TOKEN=<与控制面完全一致>
-REPRODUTY_WORKER_ID=wode-lab-windows-01
-REPRODUTY_WORKER_POLL_SECONDS=3
+```text
+https://reproduty-wode.101.37.12.137.sslip.io
 ```
 
-设置登录后自动运行：
+该地址只接受配置在 `FEISHU_ALLOWED_TENANT_KEYS` 中的沃德租户登录。
 
-```powershell
-$action = New-ScheduledTaskAction `
-  -Execute "powershell.exe" `
-  -Argument "-NoProfile -ExecutionPolicy Bypass -File `"D:\reproduty\scripts\run_remote_worker.ps1`"" `
-  -WorkingDirectory "D:\reproduty"
+### 9.5 回滚
 
-$trigger = New-ScheduledTaskTrigger -AtLogOn
+沃德隧道是独立域名和独立端口，不影响现有 Happy 环境。
 
-Register-ScheduledTask `
-  -TaskName "ReproDuty Deployment Worker" `
-  -Action $action `
-  -Trigger $trigger `
-  -Description "Runs research reproduction jobs on this workstation"
+出现问题时：
+
+```bash
+sudo systemctl stop reproduty-edge-tunnel
+```
+
+Wode 域名会暂时不可用，但现有 Happy 开发环境仍正常运行。修复后重新：
+
+```bash
+sudo systemctl start reproduty-edge-tunnel
 ```
 
 ## 10. 最短联调流程
@@ -539,7 +687,7 @@ document_status = CREATED
 | 网页应用打不开 | HTTPS 证书、443 端口、沃德域名 DNS、飞书 H5 可信域名 |
 | OAuth 返回 `redirect_uri` 错误 | 环境变量、飞书安全设置、网页应用主页三处 URL 必须完全相同 |
 | 机器人不回复 | 是否发布新版本、`im.message.receive_v1` 是否订阅、sidecar 是否只有一个实例 |
-| 控制面能打开但任务不运行 | 控制面是否 `worker_enabled=false`、Worker Token 是否一致、Worker 是否在线 |
+| 控制面能打开但任务不运行 | 目标机 `worker_enabled` 是否为 `true`、`reproduty` 服务是否 active、任务是否已确认 |
 | 验收文档生成失败 | `lark-cli whoami` 用户身份、目标文件夹权限、文档权限 scope、文件夹 token |
 | 发起人显示 open_id | 文档权限不足以读取姓名；补 `contact:user.base:readonly` 后重新生成 |
 | 卡片没有验收文档按钮 | 任务是否已进入终态、`acceptance_doc_status` 是否为 `CREATED` |
