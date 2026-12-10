@@ -194,7 +194,12 @@ sudo journalctl -u caddy -n 150 --no-pager
 5. 机器人事件订阅使用长连接，订阅
    `im.message.receive_v1`。
 6. 应用权限至少包含单聊消息读取/发送、用户身份信息和 `offline_access`。
-7. 发布新版本，并确认管理员审批通过。
+   用户身份还需要 `contact:user.base:readonly`，用于 OAuth 读取登录用户基本信息。
+7. 将版本可用范围设置为“全部成员”或“所有员工”，发布新版本并确认审批通过。
+
+本项目的 Web 工作台面向目标组织的全部飞书登录成员开放。普通成员只能查看和操作
+自己的任务；管理员由 `REPRODUTY_ADMIN_OPEN_IDS` 指定，可查看会话全部任务并执行
+重试、转人工和模型配置等管理操作。
 
 在 ECS 上初始化 CLI：
 
