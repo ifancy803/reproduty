@@ -38,6 +38,10 @@ class Settings:
     allowed_executables: tuple[str, ...]
     repair_enabled: bool
     repair_max_attempts: int
+    runner_mode: str
+    runner_docker_image: str
+    runner_resource_cpus: str
+    runner_resource_memory_mb: int
     deepseek_api_key: str
     deepseek_base_url: str
     deepseek_model: str
@@ -99,6 +103,13 @@ def load_settings() -> Settings:
         ),
         repair_enabled=_env_bool("REPRODUTY_REPAIR_ENABLED", True),
         repair_max_attempts=int(os.getenv("REPRODUTY_REPAIR_MAX_ATTEMPTS", "3")),
+        runner_mode=os.getenv("REPRODUTY_RUNNER_MODE", "local").strip().lower(),
+        runner_docker_image=os.getenv(
+            "REPRODUTY_RUNNER_DOCKER_IMAGE",
+            "python:3.12-slim",
+        ),
+        runner_resource_cpus=os.getenv("REPRODUTY_RUNNER_RESOURCE_CPUS", "").strip(),
+        runner_resource_memory_mb=int(os.getenv("REPRODUTY_RUNNER_RESOURCE_MEMORY_MB", "0")),
         deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", ""),
         deepseek_base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip(
             "/"

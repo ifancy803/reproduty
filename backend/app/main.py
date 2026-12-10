@@ -17,6 +17,7 @@ from .db import init_db
 from .feishu import FeishuBridge, FeishuError, handle_feishu_message
 from .fixtures import FIXTURES
 from .graph import ReproGraph
+from .isolation import validate_runner_configuration
 from .llm import active_llm_summary, get_llm, get_llm_for_profile
 from .models import (
     ActionNote,
@@ -56,6 +57,7 @@ from .worker import ReproWorker
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_auth_settings(settings)
+    validate_runner_configuration(settings)
     ensure_directories(settings.data_dir, settings.workspace_dir, settings.report_dir)
     init_db(settings.db_path)
     repro_graph = ReproGraph(settings)

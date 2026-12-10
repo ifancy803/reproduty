@@ -16,6 +16,12 @@ DeepSeek 调用、容器运行、真实 GitHub 仓库复刻、多指标评估和
 - LangChain `ChatOpenAI` 适配 DeepSeek，未配置 Key 时自动使用规则回退。
 - SQLite 任务库与 LangGraph SQLite checkpointer。
 - 受控本地执行器：任务目录隔离、命令白名单、日志脱敏、超时终止。
+- 论文解析：arXiv/网页/PDF 文本提取，生成结构化复现要求清单。
+- 论文-代码一致性：逐项把清单映射到仓库证据，标记已核验/不一致/待确认。
+- 冒烟验证：主实验前默认执行语法编译检查，支持自定义冒烟命令。
+- 自动修复循环：预算内生成安全修复命令并重跑，超限转人工。
+- 模型配置台：管理员可新增、测试、启停模型，密钥加密保存，任务级模型快照。
+- Docker 运行模式与 CPU/内存配额适配器；实验溯源清单记录文件哈希、commit 与命令。
 - 6 个确定性演示场景，覆盖通用流程、CV 和多指标时间序列；产品本身不限定学科。
 - Web 工作台：总览、任务创建、执行轨迹、日志、指标对比、报告下载。
 - 支持本机模式、共享令牌模式和强制飞书租户登录模式。
@@ -72,6 +78,24 @@ DEEPSEEK_API_KEY=你的密钥
 ```
 
 不要提交 `.env`。
+
+部署到课题组时，模型可以在“模型配置”管理页动态新增，密钥加密保存在本地数据库，
+不会回传给浏览器。加密主密钥使用：
+
+```dotenv
+REPRODUTY_LLM_SECRET_KEY=一段足够长的随机字符串
+```
+
+自动修复与执行模式可通过以下环境变量调整：
+
+```dotenv
+REPRODUTY_REPAIR_ENABLED=true
+REPRODUTY_REPAIR_MAX_ATTEMPTS=3
+REPRODUTY_RUNNER_MODE=local
+REPRODUTY_RUNNER_DOCKER_IMAGE=python:3.12-slim
+REPRODUTY_RUNNER_RESOURCE_CPUS=
+REPRODUTY_RUNNER_RESOURCE_MEMORY_MB=0
+```
 
 ## 启动
 

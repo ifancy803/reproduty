@@ -11,6 +11,20 @@ from .service import get_paper_spec
 METRIC_PATTERN = r"(?im)^\s*{name}\s*[:=]\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)\s*$"
 
 
+def _json_metric(output: str, name: str) -> float | None:
+    pattern = re.compile(
+        rf'"{re.escape(name)}"\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)',
+        re.IGNORECASE,
+    )
+    matches = pattern.findall(output)
+    if not matches:
+        return None
+    try:
+        return float(matches[-1])
+    except ValueError:
+        return None
+
+
 def extract_metrics(
     output: str,
     expected_metrics: dict[str, float],
@@ -19,7 +33,7 @@ def extract_metrics(
     observations: list[dict[str, Any]] = []
     for name, expected in expected_metrics.items():
         match = re.search(METRIC_PATTERN.format(name=re.escape(name)), output)
-        observed = float(match.group(1)) if match else None
+        observed = float(match.group(1)) if match else _json_metric(output, name)
         tolerance = float(tolerances.get(name, 0.0))
         passed = observed is not None and abs(observed - expected) <= tolerance
         observations.append(

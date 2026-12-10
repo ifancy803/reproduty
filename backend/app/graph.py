@@ -17,6 +17,7 @@ from .llm import (
     get_llm,
     get_llm_for_profile,
 )
+from .provenance import build_provenance_manifest
 from .reporting import extract_metrics, write_report
 from .repair import propose_repair
 from .runner import (
@@ -332,6 +333,23 @@ class ReproGraph:
         if result.commit_sha:
             update_task_commit(self.settings, task["id"], result.commit_sha)
         update_run_path(self.settings, state["run_id"], result.workspace)
+        manifest = await asyncio.to_thread(
+            build_provenance_manifest,
+            result.workspace / "repository",
+            commit_sha=result.commit_sha,
+            task=task,
+            runner_mode=self.settings.runner_mode,
+            resource={
+                "cpus": self.settings.runner_resource_cpus or None,
+                "memory_mb": self.settings.runner_resource_memory_mb or None,
+            },
+        )
+        add_evidence(
+            self.settings,
+            state["run_id"],
+            "PROVENANCE_MANIFEST",
+            json.dumps(manifest, ensure_ascii=False, indent=2),
+        )
         if result.smoke_result is not None:
             add_evidence(
                 self.settings,
