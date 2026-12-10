@@ -4,6 +4,12 @@
 > **整套智能体、控制台、Worker、数据库和验收文档能力全部迁移到沃德组织与目标部署机**，
 > 同时继续使用现有阿里云公网 IP 作为沃德控制台的公网入口。
 
+配套的迁移问答、当前健康检查、Caddyfile、环境变量键名和数据 schema 见：
+
+```text
+docs/handoff/wode-migration/
+```
+
 ## 0. 先看结论
 
 不要在沃德组织复用 Happy 组织的 `FEISHU_APP_ID`、`FEISHU_APP_SECRET` 或
@@ -233,20 +239,21 @@ reproduty-wode.101.37.12.137.sslip.io
 
 ## 4. 准备沃德目标机应用目录
 
-以下命令以 Linux 为例。目标路径固定使用 `/opt/reproduty`，可以减少环境变量和
+以下命令以 AutoDL Linux 容器为例。新目录固定使用 `/root/reproduty-wode`，不会
+覆盖旧的 `/root/reproduty`，也可以减少环境变量和
 systemd 配置的修改。
 
 ```bash
-sudo mkdir -p /opt/reproduty
-sudo git clone --depth 1 --branch main \
-  https://github.com/ifancy803/reproduty.git /opt/reproduty
-cd /opt/reproduty
+mkdir -p /root/reproduty-wode
+git clone --depth 1 --branch main \
+  https://github.com/ifancy803/reproduty.git /root/reproduty-wode
+cd /root/reproduty-wode
 ```
 
 如果目录已存在：
 
 ```bash
-cd /opt/reproduty
+cd /root/reproduty-wode
 sudo git fetch origin main
 sudo git checkout main
 sudo git pull --ff-only origin main
@@ -338,7 +345,7 @@ REPRODUTY_ACCEPTANCE_DOC_FOLDER_URL=<完整文件夹 URL>
 ## 7. 生成生产配置
 
 ```bash
-cd /opt/reproduty
+cd /root/reproduty-wode
 sudo cp .env.production.example .env.production
 sudo chmod 600 .env.production
 sudo nano .env.production
@@ -351,7 +358,7 @@ DEEPSEEK_API_KEY=<沃德可用的 DeepSeek Key>
 DEEPSEEK_BASE_URL=https://api.deepseek.com
 DEEPSEEK_MODEL=deepseek-chat
 
-REPRODUTY_PROJECT_ROOT=/opt/reproduty
+REPRODUTY_PROJECT_ROOT=/root/reproduty-wode
 REPRODUTY_HOST=127.0.0.1
 REPRODUTY_PORT=8787
 REPRODUTY_PUBLIC_BASE_URL=https://reproduty-wode.101.37.12.137.sslip.io
@@ -368,7 +375,7 @@ REPRODUTY_SESSION_SECRET=<至少 48 字节随机串>
 REPRODUTY_LLM_SECRET_KEY=<至少 32 字节随机串>
 REPRODUTY_ACCESS_TOKEN=<sidecar 内部随机串>
 
-REPRODUTY_FEISHU_BRIDGE_ENABLED=false
+REPRODUTY_FEISHU_BRIDGE_ENABLED=true
 REPRODUTY_WORKER_ENABLED=true
 REPRODUTY_LARK_CLI=/usr/local/bin/lark-cli
 
@@ -400,7 +407,7 @@ REPRODUTY_WORKER_ENABLED=true
 RHEL / Alibaba Cloud Linux：
 
 ```bash
-sudo dnf install -y ca-certificates curl git python3 python3-pip
+sudo dnf install -y ca-certificates curl git python3 python3-pip nodejs npm openssh-clients autossh
 sudo npm install -g @larksuite/cli@1.0.100
 ```
 
@@ -408,21 +415,78 @@ Ubuntu / Debian：
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y ca-certificates curl git python3 python3-venv python3-pip
+sudo apt-get install -y ca-certificates curl git python3 python3-venv python3-pip \
+  nodejs npm openssh-client autossh
 sudo npm install -g @larksuite/cli@1.0.100
 ```
 
 ### 8.2 安装 Python 环境
 
+AutoDL 容器使用独立目录，避免覆盖旧的 `/root/reproduty`：
+
 ```bash
-cd /opt/reproduty
+cd /root/reproduty-wode
 python3.11 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip setuptools wheel
 PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
   .venv/bin/python -m pip install ./backend
 ```
 
-### 8.3 启动后端与飞书 sidecar
+### 8.3 AutoDL 容器启动（本次目标环境）
+
+AutoDL 容器通常没有 systemd。不要执行 `systemctl enable reproduty`。
+
+当前配置已经设置为：
+
+```dotenv
+REPRODUTY_FEISHU_BRIDGE_ENABLED=true
+REPRODUTY_WORKER_ENABLED=true
+REPRODUTY_HOST=127.0.0.1
+```
+
+因此飞书长连接和本地 Worker 都由同一个 FastAPI 进程启动，不需要额外 sidecar
+服务。
+
+```bash
+cd /root/reproduty-wode
+chmod +x deploy/linux/install.sh deploy/linux/start.sh
+./deploy/linux/install.sh
+./deploy/linux/start.sh
+```
+
+检查：
+
+```bash
+curl -fsS http://127.0.0.1:8787/api/health
+tail -n 100 data/reproduty.log
+```
+
+期望健康返回包含：
+
+```json
+{
+  "ok": true,
+  "auth_mode": "feishu",
+  "worker_enabled": true,
+  "feishu_bridge_enabled": true,
+  "acceptance_docs": {
+    "enabled": true,
+    "folder_configured": true
+  }
+}
+```
+
+停止：
+
+```bash
+kill "$(cat data/reproduty.pid)"
+```
+
+### 8.4 普通 Linux 主机使用 systemd（可选）
+
+仅当目标机是正常 systemd Linux 时使用。AutoDL 容器跳过本节。
+systemd 单元把路径固定为 `/opt/reproduty`；使用本节时，应把代码放到该目录，
+或同步修改单元文件中的 `WorkingDirectory`、`EnvironmentFile` 和 `ExecStart`。
 
 目标机不再安装 Caddy；公网 TLS 由阿里云 ECS 处理。
 
@@ -564,7 +628,38 @@ ssh -NT \
 curl -fsS http://127.0.0.1:8788/api/health
 ```
 
-成功后按 `Ctrl+C`，将隧道安装为 systemd 服务。目标机创建：
+成功后按 `Ctrl+C`。
+
+#### AutoDL 容器启动隧道
+
+AutoDL 无法使用 systemd，使用 `autossh` 在后台自动重连：
+
+```bash
+cd /root/reproduty-wode
+mkdir -p data
+
+nohup autossh -M 0 -NT \
+  -o ExitOnForwardFailure=yes \
+  -o ServerAliveInterval=30 \
+  -o ServerAliveCountMax=3 \
+  -i /root/.ssh/reproduty-wode-edge \
+  -R 127.0.0.1:8788:127.0.0.1:8787 \
+  root@101.37.12.137 \
+  >> data/edge-tunnel.log 2>&1 &
+
+echo $! > data/edge-tunnel.pid
+```
+
+检查：
+
+```bash
+ps -ef | grep '[a]utossh'
+tail -n 50 data/edge-tunnel.log
+```
+
+#### 普通 systemd Linux 启动隧道（可选）
+
+AutoDL 跳过本节。普通 Linux 可以创建：
 
 ```bash
 sudo tee /etc/systemd/system/reproduty-edge-tunnel.service >/dev/null <<'EOF'
@@ -614,13 +709,34 @@ https://reproduty-wode.101.37.12.137.sslip.io
 
 沃德隧道是独立域名和独立端口，不影响现有 Happy 环境。
 
-出现问题时：
+AutoDL 容器停止隧道：
+
+```bash
+kill "$(cat /root/reproduty-wode/data/edge-tunnel.pid)"
+```
+
+普通 systemd 主机停止隧道：
 
 ```bash
 sudo systemctl stop reproduty-edge-tunnel
 ```
 
 Wode 域名会暂时不可用，但现有 Happy 开发环境仍正常运行。修复后重新：
+
+```bash
+cd /root/reproduty-wode
+nohup autossh -M 0 -NT \
+  -o ExitOnForwardFailure=yes \
+  -o ServerAliveInterval=30 \
+  -o ServerAliveCountMax=3 \
+  -i /root/.ssh/reproduty-wode-edge \
+  -R 127.0.0.1:8788:127.0.0.1:8787 \
+  root@101.37.12.137 \
+  >> data/edge-tunnel.log 2>&1 &
+echo $! > data/edge-tunnel.pid
+```
+
+普通 systemd 主机也可以：
 
 ```bash
 sudo systemctl start reproduty-edge-tunnel
@@ -643,13 +759,19 @@ sudo systemctl start reproduty-edge-tunnel
 3. 最终报告卡出现“查看飞书验收文档”。
 4. 文档出现在沃德组织的目标文件夹。
 5. 控制台任务列表和详情页显示沃德任务发起人。
-6. Worker 日志包含：
+6. AutoDL 的 `/root/reproduty-wode/data/reproduty.log` 包含：
 
 ```text
 claimed task=...
 stage=RUNNING
 stage=EVALUATING
 completed ... status=SUCCEEDED
+```
+
+查看：
+
+```bash
+tail -f /root/reproduty-wode/data/reproduty.log
 ```
 
 再测试失败场景：
@@ -666,7 +788,7 @@ completed ... status=SUCCEEDED
 控制面执行：
 
 ```bash
-cd /opt/reproduty
+cd /root/reproduty-wode
 .venv/bin/python scripts/backfill_acceptance_docs.py
 .venv/bin/python scripts/audit_acceptance_docs.py --strict
 ```
