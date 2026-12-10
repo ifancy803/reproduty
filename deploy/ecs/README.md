@@ -32,10 +32,11 @@
 如果公网 IP 为 `101.37.12.137`，没有自有域名时使用：
 
 ```text
-https://reproduty.101.37.12.137.nip.io
+https://reproduty.101.37.12.137.sslip.io
 ```
 
-`nip.io` 会把主机名解析到公网 IP。生产环境更推荐绑定自有域名。
+`sslip.io` 会把主机名解析到公网 IP。飞书 OAuth 会拒绝 `nip.io` 这类回调域名，
+因此本流程使用 `sslip.io`；生产环境更推荐绑定课题组自有域名。
 
 先检查端口占用：
 
@@ -82,14 +83,14 @@ sudo chown root:root /opt/reproduty/.env.production
 ```dotenv
 REPRODUTY_HOST=127.0.0.1
 REPRODUTY_PORT=8787
-REPRODUTY_PUBLIC_BASE_URL=https://reproduty.101.37.12.137.nip.io
+REPRODUTY_PUBLIC_BASE_URL=https://reproduty.101.37.12.137.sslip.io
 REPRODUTY_AUTH_MODE=feishu
 REPRODUTY_COOKIE_SECURE=true
 REPRODUTY_WORKER_ENABLED=true
 REPRODUTY_FEISHU_BRIDGE_ENABLED=false
 REPRODUTY_LARK_CLI=/usr/local/bin/lark-cli
 REPRODUTY_RUNNER_MODE=local
-FEISHU_REDIRECT_URI=https://reproduty.101.37.12.137.nip.io/api/auth/feishu/callback
+FEISHU_REDIRECT_URI=https://reproduty.101.37.12.137.sslip.io/api/auth/feishu/callback
 FEISHU_ALLOWED_TENANT_KEYS=<目标组织 tenant_key>
 REPRODUTY_ADMIN_OPEN_IDS=<管理员 open_id，多个用逗号分隔>
 ```
@@ -106,7 +107,7 @@ DeepSeek 配置。正式运行后，模型也可以由管理员在工作台动�
 
 ```bash
 sudo chmod +x /opt/reproduty/deploy/ecs/bootstrap.sh
-sudo SITE_ADDRESS=reproduty.101.37.12.137.nip.io \
+sudo SITE_ADDRESS=reproduty.101.37.12.137.sslip.io \
   /opt/reproduty/deploy/ecs/bootstrap.sh
 ```
 
@@ -117,7 +118,7 @@ sudo SITE_ADDRESS=reproduty.101.37.12.137.nip.io \
 3. 准备 Python 3.11+ 虚拟环境。
 4. 安装后端依赖和已构建的前端。
 5. 写入 `lark-cli` 应用配置，不打印 App Secret。
-6. 安装 Caddy，自动申请和续期 HTTPS 证书。
+6. 安装系统软件源中的 Caddy，自动申请和续期 HTTPS 证书。
 7. 安装并启动三个 systemd 服务。
 
 ## 5. 服务和健康检查
@@ -146,7 +147,7 @@ curl -fsS http://127.0.0.1:8787/api/health | python3 -m json.tool
 公网检查：
 
 ```bash
-curl -fsS https://reproduty.101.37.12.137.nip.io/api/health | python3 -m json.tool
+curl -fsS https://reproduty.101.37.12.137.sslip.io/api/health | python3 -m json.tool
 ```
 
 也可以执行自动验收：
@@ -175,19 +176,19 @@ sudo journalctl -u caddy -n 150 --no-pager
 2. PC 和移动端主页填写：
 
    ```text
-   https://reproduty.101.37.12.137.nip.io
+   https://reproduty.101.37.12.137.sslip.io
    ```
 
 3. “安全设置 > 重定向 URL”填写：
 
    ```text
-   https://reproduty.101.37.12.137.nip.io/api/auth/feishu/callback
+   https://reproduty.101.37.12.137.sslip.io/api/auth/feishu/callback
    ```
 
 4. “安全设置 > H5 可信域名”填写：
 
    ```text
-   reproduty.101.37.12.137.nip.io
+   reproduty.101.37.12.137.sslip.io
    ```
 
 5. 机器人事件订阅使用长连接，订阅
@@ -259,10 +260,10 @@ sudo tar -czf /root/reproduty-data-$(date +%F).tar.gz \
 
 ### HTTPS 证书申请失败
 
-确认公网 `443` 可从外部访问，`nip.io` 解析到当前公网 IP，并检查：
+确认公网 `443` 可从外部访问，`sslip.io` 解析到当前公网 IP，并检查：
 
 ```bash
-getent hosts reproduty.101.37.12.137.nip.io
+getent hosts reproduty.101.37.12.137.sslip.io
 sudo journalctl -u caddy -n 200 --no-pager
 ```
 
