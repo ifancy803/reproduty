@@ -21,6 +21,10 @@ def test_task_card_is_card_2_without_token_or_workspace_link(test_settings):
             "expected_metrics": {"accuracy": 0.93},
             "run_command": ["{python}", "main.py"],
             "timeout_seconds": 10,
+            "created_by_open_id": "ou_member",
+            "created_by_name": "测试成员",
+            "acceptance_doc_status": "CREATED",
+            "acceptance_doc_url": "https://example.feishu.cn/docx/docx_demo",
         },
     )
     assert card["schema"] == "2.0"
@@ -28,6 +32,8 @@ def test_task_card_is_card_2_without_token_or_workspace_link(test_settings):
     serialized = str(card)
     assert "open_url" in serialized
     assert "https://reproduty.example/tasks/rt_demo" in serialized
+    assert "https://example.feishu.cn/docx/docx_demo" in serialized
+    assert "测试成员" in serialized
     assert "token=" not in serialized
 
 

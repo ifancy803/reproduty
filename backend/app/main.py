@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from .acceptance_docs import AcceptanceDocumentService
 from .auth import AUTH_EXEMPT_PATHS, AuthUser, FeishuAuth, validate_auth_settings
 from .config import settings
 from .db import init_db
@@ -106,6 +107,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="复证 ReproDuty", version="0.1.0", lifespan=lifespan)
+acceptance_docs = AcceptanceDocumentService(settings)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
@@ -209,6 +211,10 @@ def health():
         "feishu_bridge_enabled": settings.feishu_bridge_enabled,
         "auth_mode": settings.auth_mode,
         "llm_profile": active_llm_summary(settings),
+        "acceptance_docs": {
+            "enabled": settings.acceptance_doc_enabled,
+            "folder_configured": bool(settings.acceptance_doc_folder_token),
+        },
     }
 
 
@@ -328,6 +334,7 @@ async def worker_complete(run_id: str, payload: WorkerCompleteRequest):
         commit_sha=payload.commit_sha,
         output=output,
     )
+    final = await acceptance_docs.ensure(final["id"])
     if final.get("feishu_chat_id"):
         try:
             await LarkCli(settings.lark_cli).send_card(
@@ -543,6 +550,7 @@ async def create_new_task(payload: TaskCreate, request: Request):
     user = getattr(request.state, "auth_user", None)
     if user:
         payload.created_by_open_id = user.open_id
+        payload.created_by_name = user.name
     task = _service_call(create_task, settings, payload)
     await app.state.repro_graph.initialize_task(task["id"])
     return _service_call(get_task, settings, task["id"])
@@ -577,9 +585,24 @@ def retry(request: Request, task_id: str, note: ActionNote):
 
 
 @app.post("/api/tasks/{task_id}/cancel")
-def cancel(request: Request, task_id: str, note: ActionNote):
+async def cancel(request: Request, task_id: str, note: ActionNote):
     _require_task_access(request, task_id)
-    return _service_call(cancel_task, settings, task_id, note)
+    cancelled = _service_call(cancel_task, settings, task_id, note)
+    return await acceptance_docs.ensure(cancelled["id"])
+
+
+@app.post("/api/tasks/{task_id}/acceptance-doc")
+async def retry_acceptance_doc(request: Request, task_id: str):
+    _require_task_access(request, task_id)
+    if not settings.acceptance_doc_enabled:
+        raise HTTPException(status_code=409, detail="验收文档功能未启用")
+    result = await acceptance_docs.ensure(task_id, force=True)
+    if result.get("acceptance_doc_status") == "FAILED":
+        raise HTTPException(
+            status_code=502,
+            detail=result.get("acceptance_doc_error") or "验收文档生成失败",
+        )
+    return result
 
 
 @app.post("/api/tasks/{task_id}/escalate")

@@ -18,6 +18,13 @@ export interface TaskSummary {
   commit_sha?: string;
   fixture_key?: string;
   expected_metrics: Record<string, number>;
+  created_by_open_id?: string;
+  created_by_name?: string;
+  acceptance_doc_token?: string;
+  acceptance_doc_url?: string;
+  acceptance_doc_status?: "PENDING" | "CREATED" | "FAILED" | "DISABLED";
+  acceptance_doc_error?: string;
+  acceptance_doc_created_at?: string;
   created_at: string;
   updated_at: string;
 }

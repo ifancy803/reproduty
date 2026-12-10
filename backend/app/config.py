@@ -67,6 +67,10 @@ class Settings:
     feishu_redirect_uri: str
     feishu_allowed_tenant_keys: tuple[str, ...]
     admin_open_ids: tuple[str, ...]
+    acceptance_doc_enabled: bool
+    acceptance_doc_folder_token: str
+    acceptance_doc_folder_url: str
+    acceptance_doc_timeout_seconds: int
 
 
 def load_settings() -> Settings:
@@ -145,6 +149,16 @@ def load_settings() -> Settings:
             open_id.strip()
             for open_id in os.getenv("REPRODUTY_ADMIN_OPEN_IDS", "").split(",")
             if open_id.strip()
+        ),
+        acceptance_doc_enabled=_env_bool("REPRODUTY_ACCEPTANCE_DOC_ENABLED", False),
+        acceptance_doc_folder_token=os.getenv(
+            "REPRODUTY_ACCEPTANCE_DOC_FOLDER_TOKEN", ""
+        ).strip(),
+        acceptance_doc_folder_url=os.getenv(
+            "REPRODUTY_ACCEPTANCE_DOC_FOLDER_URL", ""
+        ).strip(),
+        acceptance_doc_timeout_seconds=int(
+            os.getenv("REPRODUTY_ACCEPTANCE_DOC_TIMEOUT_SECONDS", "120")
         ),
     )
 

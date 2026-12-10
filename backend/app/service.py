@@ -68,8 +68,9 @@ def create_task(settings: Settings, payload: TaskCreate) -> dict[str, Any]:
                 id, title, fixture_key, repo_url, paper_url, commit_sha,
                 expected_metrics, metric_tolerances, setup_commands, run_command,
                 smoke_command, timeout_seconds, status, status_detail, created_by_open_id,
-                feishu_chat_id, feishu_message_id, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                created_by_name, feishu_chat_id, feishu_message_id,
+                acceptance_doc_status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task_id,
@@ -87,8 +88,10 @@ def create_task(settings: Settings, payload: TaskCreate) -> dict[str, Any]:
                 TaskStatus.DRAFT.value,
                 "等待用户确认执行计划",
                 data["created_by_open_id"],
+                data["created_by_name"],
                 data["feishu_chat_id"],
                 data["feishu_message_id"],
+                "DISABLED",
                 now,
                 now,
             ),
@@ -533,6 +536,53 @@ def update_task_commit(settings: Settings, task_id: str, commit_sha: str) -> Non
         connection.execute(
             "UPDATE tasks SET commit_sha = ?, updated_at = ? WHERE id = ?",
             (commit_sha, utc_now(), task_id),
+        )
+
+
+def update_task_creator_name(settings: Settings, task_id: str, name: str | None) -> None:
+    if not name:
+        return
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            "UPDATE tasks SET created_by_name = ?, updated_at = ? WHERE id = ?",
+            (name[:120], utc_now(), task_id),
+        )
+
+
+def update_acceptance_doc(
+    settings: Settings,
+    task_id: str,
+    *,
+    status: str,
+    token: str | None = None,
+    url: str | None = None,
+    error: str | None = None,
+) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            """
+            UPDATE tasks
+            SET acceptance_doc_status = ?,
+                acceptance_doc_token = COALESCE(?, acceptance_doc_token),
+                acceptance_doc_url = COALESCE(?, acceptance_doc_url),
+                acceptance_doc_error = ?,
+                acceptance_doc_created_at = CASE
+                    WHEN ? = 'CREATED' THEN ?
+                    ELSE acceptance_doc_created_at
+                END,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                status,
+                token,
+                url,
+                error[:1000] if error else None,
+                status,
+                utc_now(),
+                utc_now(),
+                task_id,
+            ),
         )
 
 

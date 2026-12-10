@@ -6,6 +6,7 @@ import time
 import traceback
 from typing import Any
 
+from .acceptance_docs import AcceptanceDocumentService
 from .config import Settings
 from .feishu import FeishuError, LarkCli
 from .feishu_cards import progress_card_json, task_card_json
@@ -36,6 +37,7 @@ class ReproWorker:
     def __init__(self, settings: Settings, graph: ReproGraph):
         self.settings = settings
         self.graph = graph
+        self.acceptance_docs = AcceptanceDocumentService(settings)
         self._stopping = asyncio.Event()
 
     async def run_forever(self) -> None:
@@ -59,7 +61,6 @@ class ReproWorker:
         watcher = asyncio.create_task(self._watch_progress(task, run_id, stop))
         try:
             await self.graph.resume_task(task, run_id)
-            await self._notify_result(task["id"], run_id)
         except Exception as exc:
             self._record_unexpected_failure(task, run_id, exc)
         finally:
@@ -67,6 +68,8 @@ class ReproWorker:
             watcher.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await watcher
+        await self.acceptance_docs.ensure(task["id"])
+        await self._notify_result(task["id"], run_id)
         return True
 
     async def _watch_progress(

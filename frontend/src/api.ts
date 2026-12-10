@@ -107,6 +107,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ note }),
     }),
+  retryAcceptanceDoc: (id: string) =>
+    request<TaskDetail>(`/api/tasks/${id}/acceptance-doc`, { method: "POST" }),
   report: async (id: string) => {
     const token = accessToken();
     const response = await fetch(`/api/tasks/${id}/report`, {

@@ -6,6 +6,7 @@ import {
   Clock3,
   Cpu,
   RefreshCw,
+  UserRound,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
@@ -146,8 +147,19 @@ export default function DashboardPage({ compact = false }: { compact?: boolean }
                     </div>
                     <div className="task-meta">
                       <code>{shortRepo(task.repo_url)}</code>
+                      <span>
+                        <UserRound size={13} />
+                        {task.created_by_name || task.created_by_open_id || "未记录发起人"}
+                      </span>
                       <span>{formatDate(task.created_at)}</span>
                       <span>{task.fixture_key ? "演示仓库" : "公开仓库"}</span>
+                      <span>
+                        {task.acceptance_doc_url
+                          ? "验收文档已归档"
+                          : task.acceptance_doc_status === "FAILED"
+                            ? "验收文档失败"
+                            : "验收文档待生成"}
+                      </span>
                     </div>
                   </div>
                   <div className="task-score">

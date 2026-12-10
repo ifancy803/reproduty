@@ -207,6 +207,15 @@ def _console_button(
     }
 
 
+def _url_button(url: str, label: str, button_type: str = "primary") -> dict[str, Any]:
+    return {
+        "tag": "button",
+        "text": {"tag": "plain_text", "content": label},
+        "type": button_type,
+        "behaviors": [{"type": "open_url", "default_url": url}],
+    }
+
+
 def _console_link(
     settings: Settings,
     *,
@@ -232,6 +241,14 @@ def _command_preview(command: Any, limit: int = 120) -> str:
     if len(compact) <= limit:
         return compact
     return f"{compact[: limit - 20].rstrip()}…（完整命令见控制台）"
+
+
+def _creator_label(task: dict[str, Any]) -> str:
+    name = str(task.get("created_by_name") or "").strip()
+    open_id = str(task.get("created_by_open_id") or "").strip()
+    if name and open_id:
+        return f"{name} (`{open_id}`)"
+    return name or (f"`{open_id}`" if open_id else "未记录")
 
 
 def result_card(settings: Settings, task: dict[str, Any]) -> dict[str, Any]:
@@ -262,9 +279,26 @@ def result_card(settings: Settings, task: dict[str, Any]) -> dict[str, Any]:
             path=f"/tasks/{task['id']}",
             label="打开任务控制台",
         ),
+        *(
+            [
+                _url_button(
+                    str(task["acceptance_doc_url"]),
+                    "查看飞书验收文档",
+                )
+            ]
+            if task.get("acceptance_doc_url")
+            else []
+        ),
         {
             "tag": "div",
             "fields": [
+                {
+                    "is_short": True,
+                    "text": {
+                        "tag": "lark_md",
+                        "content": f"**发起人**\n{_creator_label(task)}",
+                    },
+                },
                 {
                     "is_short": True,
                     "text": {"tag": "lark_md", "content": f"**仓库**\n{task['repo_url']}"},
@@ -296,6 +330,31 @@ def result_card(settings: Settings, task: dict[str, Any]) -> dict[str, Any]:
                 },
             ],
         },
+        *(
+            [
+                {
+                    "tag": "markdown",
+                    "content": (
+                        f"**飞书验收文档**：[打开云文档]({task['acceptance_doc_url']})"
+                    ),
+                }
+            ]
+            if task.get("acceptance_doc_url")
+            else [
+                {
+                    "tag": "markdown",
+                    "content": (
+                        "**飞书验收文档**："
+                        + (
+                            "生成失败，可在控制台重试。"
+                            if task.get("acceptance_doc_status") == "FAILED"
+                            else "正在生成，可稍后在控制台查看。"
+                        )
+                    ),
+                    "text_size": "notation",
+                }
+            ]
+        ),
         {"tag": "markdown", "content": "**指标对比**"},
         {"tag": "markdown", "content": "\n".join(metric_lines)},
         {"tag": "markdown", "content": "**自动归因**"},
@@ -439,9 +498,15 @@ def tasks_card(settings: Settings, tasks: list[dict[str, Any]]) -> dict[str, Any
         for task in tasks[:8]:
             label, _ = _label(task)
             task_url = _console_url(settings, f"/tasks/{task['id']}")
+            doc_suffix = (
+                f" · [验收文档]({task['acceptance_doc_url']})"
+                if task.get("acceptance_doc_url")
+                else ""
+            )
             lines.append(
                 f"- **{label}** · [{task['title']}]({task_url})\n"
-                f"  [`{task['id']}`]({task_url})"
+                f"  [`{task['id']}`]({task_url}) · 发起人：{_creator_label(task)}"
+                f"{doc_suffix}"
             )
         content = "\n".join(lines)
     return {
