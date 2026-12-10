@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
+from .crypto import encrypt_secret, secret_hint
 from .db import connect, transaction
 from .fixtures import fixture_payload
 from .models import ActionNote, TaskCreate
@@ -586,3 +587,179 @@ def update_paper_spec(settings: Settings, task_id: str, spec: dict[str, Any]) ->
             "UPDATE paper_specs SET spec_json = ?, generated_at = ? WHERE task_id = ?",
             (json_dumps(spec), utc_now(), task_id),
         )
+
+
+def _llm_profile_row_to_public(row: Any) -> dict[str, Any]:
+    data = dict(row)
+    data.pop("api_key_encrypted", None)
+    return data
+
+
+def list_llm_profiles(settings: Settings) -> list[dict[str, Any]]:
+    with connect(settings.db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM llm_profiles ORDER BY updated_at DESC"
+        ).fetchall()
+    return [_llm_profile_row_to_public(row) for row in rows]
+
+
+def get_llm_profile(settings: Settings, profile_id: str) -> dict[str, Any] | None:
+    with connect(settings.db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM llm_profiles WHERE id = ?",
+            (profile_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def create_llm_profile(
+    settings: Settings,
+    *,
+    name: str,
+    provider: str,
+    model: str,
+    base_url: str,
+    api_key: str,
+    temperature: float,
+    timeout_seconds: int,
+    enabled: bool,
+    actor_open_id: str | None,
+) -> dict[str, Any]:
+    profile_id = f"lp_{uuid.uuid4().hex[:16]}"
+    now = utc_now()
+    with transaction(settings.db_path) as connection:
+        first = connection.execute("SELECT COUNT(*) AS count FROM llm_profiles").fetchone()["count"] == 0
+        connection.execute(
+            """
+            INSERT INTO llm_profiles(
+                id, name, provider, model, base_url, api_key_encrypted, api_key_hint,
+                temperature, timeout_seconds, enabled, is_active,
+                updated_by_open_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                profile_id,
+                name,
+                provider,
+                model,
+                base_url.rstrip("/"),
+                encrypt_secret(settings, api_key),
+                secret_hint(api_key),
+                temperature,
+                timeout_seconds,
+                1 if enabled else 0,
+                1 if first and enabled else 0,
+                actor_open_id,
+                now,
+                now,
+            ),
+        )
+        connection.execute(
+            "INSERT INTO llm_audit(profile_id, action, actor_open_id, detail, created_at) "
+            "VALUES (?, 'create', ?, ?, ?)",
+            (profile_id, actor_open_id, f"创建模型配置 {name}", now),
+        )
+    profile = get_llm_profile(settings, profile_id)
+    assert profile is not None
+    return profile
+
+
+def update_llm_profile(
+    settings: Settings,
+    profile_id: str,
+    *,
+    name: str | None,
+    provider: str | None,
+    model: str | None,
+    base_url: str | None,
+    api_key: str | None,
+    temperature: float | None,
+    timeout_seconds: int | None,
+    enabled: bool | None,
+    actor_open_id: str | None,
+) -> dict[str, Any]:
+    with transaction(settings.db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM llm_profiles WHERE id = ?",
+            (profile_id,),
+        ).fetchone()
+        if row is None:
+            raise ServiceError("模型配置不存在")
+        connection.execute(
+            """
+            UPDATE llm_profiles SET
+                name = ?,
+                provider = ?,
+                model = ?,
+                base_url = ?,
+                api_key_encrypted = ?,
+                api_key_hint = ?,
+                temperature = ?,
+                timeout_seconds = ?,
+                enabled = ?,
+                is_active = ?,
+                updated_by_open_id = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                name or row["name"],
+                provider or row["provider"],
+                model or row["model"],
+                (base_url or row["base_url"]).rstrip("/"),
+                encrypt_secret(settings, api_key) if api_key else row["api_key_encrypted"],
+                secret_hint(api_key) if api_key else row["api_key_hint"],
+                row["temperature"] if temperature is None else temperature,
+                row["timeout_seconds"] if timeout_seconds is None else timeout_seconds,
+                row["enabled"] if enabled is None else (1 if enabled else 0),
+                row["is_active"] if enabled is not False else 0,
+                actor_open_id,
+                utc_now(),
+                profile_id,
+            ),
+        )
+        connection.execute(
+            "INSERT INTO llm_audit(profile_id, action, actor_open_id, detail, created_at) "
+            "VALUES (?, 'update', ?, ?, ?)",
+            (profile_id, actor_open_id, f"更新模型配置 {name or row['name']}", utc_now()),
+        )
+    profile = get_llm_profile(settings, profile_id)
+    assert profile is not None
+    return profile
+
+
+def set_active_llm_profile(
+    settings: Settings,
+    profile_id: str,
+    actor_open_id: str | None,
+) -> dict[str, Any]:
+    with transaction(settings.db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM llm_profiles WHERE id = ?",
+            (profile_id,),
+        ).fetchone()
+        if row is None:
+            raise ServiceError("模型配置不存在")
+        if not row["enabled"]:
+            raise ServiceError("已停用的模型配置不能设为活动")
+        connection.execute("UPDATE llm_profiles SET is_active = 0")
+        connection.execute(
+            "UPDATE llm_profiles SET is_active = 1, updated_at = ? WHERE id = ?",
+            (utc_now(), profile_id),
+        )
+        connection.execute(
+            "INSERT INTO llm_audit(profile_id, action, actor_open_id, detail, created_at) "
+            "VALUES (?, 'activate', ?, ?, ?)",
+            (profile_id, actor_open_id, f"启用模型 {row['name']}", utc_now()),
+        )
+    profile = get_llm_profile(settings, profile_id)
+    assert profile is not None
+    return profile
+
+
+def get_active_llm_profile(settings: Settings) -> dict[str, Any] | None:
+    with connect(settings.db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM llm_profiles WHERE is_active = 1 AND enabled = 1 LIMIT 1"
+        ).fetchone()
+    return dict(row) if row else None

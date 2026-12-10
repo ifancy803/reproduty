@@ -11,7 +11,12 @@ from langgraph.types import Command, interrupt
 
 from .config import Settings
 from .consistency import consistency_summary, match_paper_spec, scan_repository
-from .llm import LLMClient, RuleBasedDiagnostician, get_llm
+from .llm import (
+    LLMClient,
+    RuleBasedDiagnostician,
+    get_llm,
+    get_llm_for_profile,
+)
 from .reporting import extract_metrics, write_report
 from .repair import propose_repair
 from .runner import (
@@ -56,6 +61,7 @@ class GraphState(TypedDict, total=False):
     repair_count: int
     repair_setup_commands: list[list[str]]
     repair_plan: dict[str, Any]
+    llm_profile_id: str | None
     final_status: str
     error: dict[str, Any]
 
@@ -121,7 +127,11 @@ class ReproGraph:
         if self.graph is None:
             raise RuntimeError("LangGraph 尚未初始化")
         await self.graph.ainvoke(
-            {"task_id": task_id, "skip_approval": False},
+            {
+                "task_id": task_id,
+                "skip_approval": False,
+                "llm_profile_id": self._current_profile_id(),
+            },
             self._config(task_id),
         )
 
@@ -141,14 +151,30 @@ class ReproGraph:
                 "run_id": run_id,
                 "skip_approval": True,
                 "approved": True,
+                "llm_profile_id": self._current_profile_id(),
             },
             self._config(f"{task['id']}:{run_id}"),
         )
 
+    def _current_profile_id(self) -> str | None:
+        try:
+            from .service import get_active_llm_profile
+
+            profile = get_active_llm_profile(self.settings)
+            return str(profile["id"]) if profile else None
+        except Exception:
+            return None
+
+    def _llm_for(self, state: GraphState) -> LLMClient:
+        profile_id = state.get("llm_profile_id")
+        if profile_id:
+            return get_llm_for_profile(self.settings, profile_id)
+        return self.llm
+
     async def _plan(self, state: GraphState) -> dict[str, Any]:
         task = get_task(self.settings, state["task_id"])
         try:
-            plan = await self.llm.plan(task)
+            plan = await self._llm_for(state).plan(task)
         except Exception as exc:
             plan = await RuleBasedDiagnostician().plan(task)
             plan["fallback_reason"] = str(exc)
@@ -415,7 +441,7 @@ class ReproGraph:
             )
             return {"diagnosis": diagnosis}
         try:
-            diagnosis = await self.llm.diagnose(
+            diagnosis = await self._llm_for(state).diagnose(
                 task=task,
                 exit_code=state.get("exit_code"),
                 timed_out=bool(state.get("timed_out")),
@@ -451,7 +477,7 @@ class ReproGraph:
             return {}
         plan = await propose_repair(
             self.settings,
-            self.llm,
+            self._llm_for(state),
             task=task,
             diagnosis=diagnosis,
             log_text=state.get("output", ""),

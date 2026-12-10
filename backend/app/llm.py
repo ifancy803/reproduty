@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from typing import Any, Protocol
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -17,6 +18,8 @@ class LLMClient(Protocol):
     async def plan(self, task: dict[str, Any]) -> dict[str, Any]: ...
 
     async def paper_spec(self, paper_text: str, title: str = "") -> dict[str, Any]: ...
+
+    async def ping(self) -> str: ...
 
     async def diagnose(
         self,
@@ -99,6 +102,9 @@ class RuleBasedDiagnostician:
             "assumptions": [],
             "risks": [],
         }
+
+    async def ping(self) -> str:
+        raise RuntimeError("规则回退模式没有可测试的模型连接")
 
     async def diagnose(
         self,
@@ -231,6 +237,10 @@ class DeepSeekDiagnostician:
         result["mode"] = self.mode
         return result
 
+    async def ping(self) -> str:
+        response = await self.model.ainvoke([HumanMessage(content="只回复：ok")])
+        return _response_text(response).strip()[:100] or "ok"
+
     async def diagnose(
         self,
         *,
@@ -279,6 +289,69 @@ class DeepSeekDiagnostician:
 
 
 def get_llm(settings: Settings) -> LLMClient:
+    try:
+        from .service import get_active_llm_profile
+
+        profile = get_active_llm_profile(settings)
+        if profile:
+            return get_llm_for_profile(settings, profile)
+    except Exception:
+        pass
     if settings.deepseek_api_key:
         return DeepSeekDiagnostician(settings)
     return RuleBasedDiagnostician()
+
+
+def get_llm_for_profile(
+    settings: Settings,
+    profile: dict[str, Any] | str,
+) -> LLMClient:
+    from .crypto import decrypt_secret
+    from .service import get_llm_profile
+
+    if isinstance(profile, str):
+        stored = get_llm_profile(settings, profile)
+        if stored is None:
+            return get_llm(settings)
+        profile = stored
+    if not profile.get("enabled"):
+        return get_llm(settings)
+    api_key = decrypt_secret(settings, str(profile.get("api_key_encrypted") or ""))
+    if not api_key:
+        return get_llm(settings)
+    overridden = replace(
+        settings,
+        deepseek_api_key=api_key,
+        deepseek_base_url=str(profile.get("base_url") or "").rstrip("/"),
+        deepseek_model=str(profile.get("model") or "deepseek-chat"),
+    )
+    return DeepSeekDiagnostician(overridden)
+
+
+def active_llm_summary(settings: Settings) -> dict[str, Any]:
+    try:
+        from .service import get_active_llm_profile
+
+        profile = get_active_llm_profile(settings)
+        if profile:
+            return {
+                "source": "profile",
+                "profile_id": profile["id"],
+                "name": profile["name"],
+                "provider": profile["provider"],
+                "model": profile["model"],
+                "base_url": profile["base_url"],
+                "api_key_hint": profile["api_key_hint"],
+            }
+    except Exception:
+        pass
+    if settings.deepseek_api_key:
+        return {
+            "source": "environment",
+            "name": "DeepSeek（环境变量）",
+            "provider": "deepseek",
+            "model": settings.deepseek_model,
+            "base_url": settings.deepseek_base_url,
+            "api_key_hint": settings.deepseek_api_key[:4] + "…",
+        }
+    return {"source": "none", "name": "规则回退", "model": "rule-fallback"}

@@ -112,6 +112,28 @@ class PaperAnalysisRequest(BaseModel):
         return self
 
 
+class LlmProfileCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    provider: str = Field(default="openai-compatible", max_length=60)
+    model: str = Field(min_length=2, max_length=160)
+    base_url: str = Field(min_length=8, max_length=500)
+    api_key: str = Field(min_length=8, max_length=500)
+    temperature: float = Field(default=0.1, ge=0, le=2)
+    timeout_seconds: int = Field(default=30, ge=5, le=300)
+    enabled: bool = True
+
+
+class LlmProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=80)
+    provider: str | None = Field(default=None, max_length=60)
+    model: str | None = Field(default=None, min_length=2, max_length=160)
+    base_url: str | None = Field(default=None, min_length=8, max_length=500)
+    api_key: str | None = Field(default=None, min_length=8, max_length=500)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    timeout_seconds: int | None = Field(default=None, ge=5, le=300)
+    enabled: bool | None = None
+
+
 class FeishuInbound(BaseModel):
     text: str
     chat_id: str

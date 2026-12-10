@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -16,8 +17,15 @@ from .db import init_db
 from .feishu import FeishuBridge, FeishuError, handle_feishu_message
 from .fixtures import FIXTURES
 from .graph import ReproGraph
-from .llm import get_llm
-from .models import ActionNote, FeishuInbound, PaperAnalysisRequest, TaskCreate
+from .llm import active_llm_summary, get_llm, get_llm_for_profile
+from .models import (
+    ActionNote,
+    FeishuInbound,
+    LlmProfileCreate,
+    LlmProfileUpdate,
+    PaperAnalysisRequest,
+    TaskCreate,
+)
 from .paper import PaperError, PaperSource, build_paper_spec, fetch_paper, paper_spec_payload
 from .permissions import can_view_task, is_admin_open_id, role_for_open_id
 from .proactive import send_startup_guide_if_due
@@ -26,14 +34,19 @@ from .service import (
     ServiceError,
     cancel_task,
     confirm_task,
+    create_llm_profile,
     create_task,
     escalate_task,
     get_task,
+    get_llm_profile,
+    list_llm_profiles,
     get_paper_spec,
     list_tasks,
     overview,
     retry_task,
     save_paper_spec,
+    set_active_llm_profile,
+    update_llm_profile,
 )
 from .state import TaskStatus
 from .utils import ensure_directories
@@ -142,6 +155,13 @@ def _is_admin(user: AuthUser) -> bool:
     return is_admin_open_id(settings, user.open_id)
 
 
+def _require_admin(request: Request) -> AuthUser:
+    user = _auth_user(request)
+    if not _is_admin(user):
+        raise HTTPException(status_code=403, detail="该操作需要管理员权限")
+    return user
+
+
 def _require_task_access(
     request: Request,
     task_id: str,
@@ -168,7 +188,104 @@ def health():
         "worker_enabled": settings.worker_enabled,
         "feishu_bridge_enabled": settings.feishu_bridge_enabled,
         "auth_mode": settings.auth_mode,
+        "llm_profile": active_llm_summary(settings),
     }
+
+
+@app.get("/api/admin/llm/profiles")
+def admin_llm_profiles(request: Request):
+    _require_admin(request)
+    profiles = list_llm_profiles(settings)
+    return {
+        "profiles": profiles,
+        "active_profile_id": next(
+            (item["id"] for item in profiles if item["is_active"]),
+            None,
+        ),
+        "active": active_llm_summary(settings),
+    }
+
+
+@app.post("/api/admin/llm/profiles", status_code=201)
+def admin_create_llm_profile(request: Request, payload: LlmProfileCreate):
+    user = _require_admin(request)
+    try:
+        profile = create_llm_profile(
+            settings,
+            name=payload.name,
+            provider=payload.provider,
+            model=payload.model,
+            base_url=payload.base_url,
+            api_key=payload.api_key,
+            temperature=payload.temperature,
+            timeout_seconds=payload.timeout_seconds,
+            enabled=payload.enabled,
+            actor_open_id=user.open_id,
+        )
+        return _public_profile(profile)
+    except ServiceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.patch("/api/admin/llm/profiles/{profile_id}")
+def admin_update_llm_profile(
+    request: Request,
+    profile_id: str,
+    payload: LlmProfileUpdate,
+):
+    user = _require_admin(request)
+    try:
+        profile = update_llm_profile(
+            settings,
+            profile_id,
+            name=payload.name,
+            provider=payload.provider,
+            model=payload.model,
+            base_url=payload.base_url,
+            api_key=payload.api_key,
+            temperature=payload.temperature,
+            timeout_seconds=payload.timeout_seconds,
+            enabled=payload.enabled,
+            actor_open_id=user.open_id,
+        )
+        return _public_profile(profile)
+    except ServiceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/admin/llm/profiles/{profile_id}/activate")
+def admin_activate_llm_profile(request: Request, profile_id: str):
+    user = _require_admin(request)
+    try:
+        return _public_profile(
+            set_active_llm_profile(settings, profile_id, user.open_id)
+        )
+    except ServiceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/admin/llm/profiles/{profile_id}/test")
+async def admin_test_llm_profile(request: Request, profile_id: str):
+    _require_admin(request)
+    profile = get_llm_profile(settings, profile_id)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="模型配置不存在")
+    client = get_llm_for_profile(settings, profile)
+    started = time.monotonic()
+    try:
+        reply = await client.ping()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"模型连接测试失败：{exc}") from exc
+    return {
+        "ok": True,
+        "mode": client.mode,
+        "latency_seconds": round(time.monotonic() - started, 3),
+        "reply": reply,
+    }
+
+
+def _public_profile(profile: dict) -> dict:
+    return {key: value for key, value in profile.items() if key != "api_key_encrypted"}
 
 
 @app.get("/api/auth/me")

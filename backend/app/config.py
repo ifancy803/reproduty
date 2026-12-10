@@ -47,6 +47,7 @@ class Settings:
     access_token: str
     auth_mode: str
     session_secret: str
+    llm_secret_key: str
     session_cookie: str
     session_max_age: int
     cookie_secure: bool
@@ -109,6 +110,7 @@ def load_settings() -> Settings:
         access_token=os.getenv("REPRODUTY_ACCESS_TOKEN", "").strip(),
         auth_mode=os.getenv("REPRODUTY_AUTH_MODE", "token").strip().lower(),
         session_secret=os.getenv("REPRODUTY_SESSION_SECRET", "").strip(),
+        llm_secret_key=os.getenv("REPRODUTY_LLM_SECRET_KEY", "").strip(),
         session_cookie=os.getenv("REPRODUTY_SESSION_COOKIE", "reproduty_session"),
         session_max_age=int(os.getenv("REPRODUTY_SESSION_MAX_AGE", "43200")),
         cookie_secure=_env_bool("REPRODUTY_COOKIE_SECURE", False),

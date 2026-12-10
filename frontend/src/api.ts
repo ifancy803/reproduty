@@ -2,6 +2,10 @@ import type {
   AuthState,
   Fixture,
   OverviewData,
+  LlmProfile,
+  LlmProfileInput,
+  LlmProfilesPayload,
+  LlmTestResult,
   PaperAnalysis,
   PaperAnalysisRequest,
   TaskDetail,
@@ -63,6 +67,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  llmProfiles: () => request<LlmProfilesPayload>("/api/admin/llm/profiles"),
+  createLlmProfile: (payload: LlmProfileInput) =>
+    request<LlmProfile>("/api/admin/llm/profiles", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateLlmProfile: (id: string, payload: LlmProfileInput) =>
+    request<LlmProfile>(`/api/admin/llm/profiles/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  activateLlmProfile: (id: string) =>
+    request<LlmProfile>(`/api/admin/llm/profiles/${id}/activate`, { method: "POST" }),
+  testLlmProfile: (id: string) =>
+    request<LlmTestResult>(`/api/admin/llm/profiles/${id}/test`, { method: "POST" }),
   overview: () => request<OverviewData>("/api/metrics/overview"),
   tasks: () => request<TaskSummary[]>("/api/tasks"),
   task: (id: string) => request<TaskDetail>(`/api/tasks/${id}`),

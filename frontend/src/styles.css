@@ -2164,6 +2164,63 @@ select:focus {
   resize: vertical;
 }
 
+.llm-profile-list {
+  display: grid;
+  gap: 10px;
+}
+
+.llm-profile-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+
+.llm-profile-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.llm-profile-main strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.llm-profile-main code {
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: #148b6b;
+  background: #eaf9f3;
+  font-size: 11px;
+}
+
+.llm-profile-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.notice.success {
+  color: #148b6b;
+  border-color: #36d399;
+  background: #eaf9f3;
+}
+
 @media (max-width: 760px) {
   .hero-command {
     width: 100%;
@@ -2173,5 +2230,10 @@ select:focus {
 
   .hero-panel p {
     max-width: 100%;
+  }
+
+  .llm-profile-card {
+    align-items: flex-start;
+    flex-direction: column;
   }
 }

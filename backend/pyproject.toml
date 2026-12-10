@@ -10,6 +10,7 @@ dependencies = [
   "langgraph>=1.0,<2",
   "langgraph-checkpoint-sqlite>=3.1,<4",
   "numpy>=1.26,<3",
+  "cryptography>=43,<47",
   "pydantic>=2.8,<3",
   "pypdf>=5,<7",
   "python-dotenv>=1.0,<2",

@@ -170,3 +170,53 @@ export interface AuthState {
   auth_mode: "disabled" | "token" | "feishu";
   user: AuthUser | null;
 }
+
+export interface LlmProfile {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+  base_url: string;
+  api_key_hint: string;
+  temperature: number;
+  timeout_seconds: number;
+  enabled: number;
+  is_active: number;
+  updated_by_open_id?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LlmActiveSummary {
+  source: "profile" | "environment" | "none";
+  profile_id?: string;
+  name: string;
+  provider?: string;
+  model: string;
+  base_url?: string;
+  api_key_hint?: string;
+}
+
+export interface LlmProfilesPayload {
+  profiles: LlmProfile[];
+  active_profile_id: string | null;
+  active: LlmActiveSummary;
+}
+
+export interface LlmProfileInput {
+  name?: string;
+  provider?: string;
+  model?: string;
+  base_url?: string;
+  api_key?: string;
+  temperature?: number;
+  timeout_seconds?: number;
+  enabled?: boolean;
+}
+
+export interface LlmTestResult {
+  ok: boolean;
+  mode: string;
+  latency_seconds: number;
+  reply: string;
+}

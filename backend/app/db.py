@@ -109,6 +109,32 @@ CREATE TABLE IF NOT EXISTS paper_specs (
     generated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS llm_profiles (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    api_key_encrypted TEXT NOT NULL,
+    api_key_hint TEXT NOT NULL,
+    temperature REAL NOT NULL,
+    timeout_seconds INTEGER NOT NULL,
+    enabled INTEGER NOT NULL,
+    is_active INTEGER NOT NULL,
+    updated_by_open_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS llm_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id TEXT,
+    action TEXT NOT NULL,
+    actor_open_id TEXT,
+    detail TEXT,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_status_updated
 ON tasks(status, updated_at);
 
