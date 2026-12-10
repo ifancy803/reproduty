@@ -7,7 +7,13 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_configured_root = os.getenv("REPRODUTY_PROJECT_ROOT", "").strip()
+if _configured_root:
+    PROJECT_ROOT = Path(_configured_root).expanduser().resolve()
+elif (Path.cwd() / "backend" / "app").is_dir():
+    PROJECT_ROOT = Path.cwd().resolve()
+else:
+    PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
 
 

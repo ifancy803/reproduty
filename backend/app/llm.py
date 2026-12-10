@@ -19,6 +19,16 @@ class LLMClient(Protocol):
 
     async def paper_spec(self, paper_text: str, title: str = "") -> dict[str, Any]: ...
 
+    async def draft_task(
+        self,
+        *,
+        text: str,
+        repository_files: list[str],
+        repository_context: dict[str, str],
+        current: dict[str, Any],
+        protected_fields: list[str],
+    ) -> dict[str, Any]: ...
+
     async def ping(self) -> str: ...
 
     async def diagnose(
@@ -102,6 +112,17 @@ class RuleBasedDiagnostician:
             "assumptions": [],
             "risks": [],
         }
+
+    async def draft_task(
+        self,
+        *,
+        text: str,
+        repository_files: list[str],
+        repository_context: dict[str, str],
+        current: dict[str, Any],
+        protected_fields: list[str],
+    ) -> dict[str, Any]:
+        return {"mode": self.mode, "assumptions": [], "warnings": []}
 
     async def ping(self) -> str:
         raise RuntimeError("规则回退模式没有可测试的模型连接")
@@ -231,6 +252,47 @@ class DeepSeekDiagnostician:
             [
                 SystemMessage(content=system),
                 HumanMessage(content=json.dumps(data, ensure_ascii=False)),
+            ]
+        )
+        result = _extract_json(_response_text(response))
+        result["mode"] = self.mode
+        return result
+
+    async def draft_task(
+        self,
+        *,
+        text: str,
+        repository_files: list[str],
+        repository_context: dict[str, str],
+        current: dict[str, Any],
+        protected_fields: list[str],
+    ) -> dict[str, Any]:
+        system = (
+            "你是科研代码复现任务规划器。只根据用户描述和提供的公开仓库文件推断，"
+            "不得编造论文指标。输出 JSON 对象，字段可为 title、paper_url、commit_sha、"
+            "expected_metrics（对象，数值）、metric_tolerances（对象，非负数值）、"
+            "setup_commands（字符串数组的数组）、run_command（字符串数组）、"
+            "smoke_command（字符串数组）、timeout_seconds（10-900 整数）、"
+            "missing_fields（字符串数组）、assumptions（字符串数组）、warnings（字符串数组）、"
+            "mode（字符串）。运行命令首个参数只能使用 {python}、python、python3、pytest 或 node。"
+            "用户明确提供的字段不得修改；无法确认的字段留空并写入 missing_fields。"
+        )
+        clipped_context = {
+            name: _clip(content, 6000)
+            for name, content in repository_context.items()
+            if name in repository_files or name in {"README.md", "README.rst"}
+        }
+        prompt = {
+            "user_request": text,
+            "repository_files": repository_files,
+            "repository_context": clipped_context,
+            "current_fields": current,
+            "protected_user_fields": protected_fields,
+        }
+        response = await self.model.ainvoke(
+            [
+                SystemMessage(content=system),
+                HumanMessage(content=json.dumps(prompt, ensure_ascii=False)),
             ]
         )
         result = _extract_json(_response_text(response))

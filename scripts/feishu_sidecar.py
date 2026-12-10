@@ -69,6 +69,7 @@ def runtime_env() -> dict[str, str]:
 
 
 RUNTIME_ENV = runtime_env()
+SIDECAR_TOKEN = RUNTIME_ENV.get("REPRODUTY_ACCESS_TOKEN", "").strip()
 
 
 def pack_session() -> tuple[str, str]:
@@ -115,6 +116,8 @@ def pack_session() -> tuple[str, str]:
             if not value
         ]
         raise RuntimeError("sidecar missing configuration: " + ", ".join(missing))
+    if not SIDECAR_TOKEN:
+        raise RuntimeError("sidecar missing configuration: REPRODUTY_ACCESS_TOKEN")
     payload = {
         "v": 1,
         "exp": int(time.time()) + 3600,
@@ -224,6 +227,7 @@ async def consume_once(cookie_name: str, cookie_value: str) -> None:
                     response = await client.post(
                         f"{BACKEND_URL.rstrip('/')}/api/feishu/inbound",
                         json=inbound,
+                        headers={"X-ReproDuty-Sidecar-Token": SIDECAR_TOKEN},
                     )
                     response.raise_for_status()
                     log(f"forwarded message={message_id}")

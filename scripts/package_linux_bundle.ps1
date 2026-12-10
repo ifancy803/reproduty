@@ -26,6 +26,7 @@ try {
         --exclude=.env `
         --exclude=.env.production `
         --exclude=.venv `
+        --exclude=.venv-repro `
         --exclude=.venv312 `
         --exclude=data `
         --exclude=frontend/node_modules `

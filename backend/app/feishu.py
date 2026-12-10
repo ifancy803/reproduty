@@ -12,18 +12,29 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from urllib.parse import urlparse
 
 from .config import Settings
-from .feishu_cards import ack_card_json, guide_card_json, tasks_card_json, task_card_json
+from .feishu_cards import (
+    ack_card_json,
+    draft_card_json,
+    guide_card_json,
+    tasks_card_json,
+    task_card_json,
+)
 from .fixtures import FIXTURES
 from .models import FeishuInbound, TaskCreate
+from .natural import INTENT_PATTERN, plan_task_description
 from .paper import PaperError, build_paper_spec, fetch_paper, paper_spec_payload
 from .permissions import is_admin_open_id
 from .service import (
+    cancel_active_repro_draft,
     confirm_task,
     create_task,
+    get_active_repro_draft,
     get_task,
     list_tasks,
     mark_feishu_processed,
+    mark_repro_draft_created,
     save_paper_spec,
+    save_repro_draft,
 )
 
 if TYPE_CHECKING:
@@ -177,7 +188,7 @@ async def _start_repro(
     graph: "ReproGraph | None",
     spec: dict[str, Any],
     inbound: FeishuInbound,
-) -> None:
+) -> dict[str, Any]:
     task = create_task(
         settings,
         TaskCreate(
@@ -187,6 +198,7 @@ async def _start_repro(
             paper_url=spec.get("paper_url"),
             expected_metrics=spec["expected_metrics"],
             metric_tolerances=spec["metric_tolerances"],
+            setup_commands=spec.get("setup_commands") or [],
             run_command=spec["run_command"],
             smoke_command=spec.get("smoke_command") or [],
             timeout_seconds=spec["timeout_seconds"],
@@ -236,6 +248,7 @@ async def _start_repro(
             paper_note,
             message_key("paper", task["id"]),
         )
+    return task
 
 
 def message_key(prefix: str, value: str) -> str:
@@ -459,10 +472,40 @@ async def _start_fixture(
     )
 
 
+async def _confirm_natural_draft(
+    settings: Settings,
+    graph: "ReproGraph | None",
+    inbound: FeishuInbound,
+    draft: dict[str, Any],
+) -> None:
+    client = LarkCli(settings.lark_cli)
+    if draft["status"] != "READY":
+        await client.send_card(
+            inbound.chat_id,
+            draft_card_json(settings, draft),
+            message_key("draft-incomplete", draft["id"]),
+        )
+        return
+    try:
+        task = await _start_repro(settings, graph, draft, inbound)
+        mark_repro_draft_created(settings, draft["id"], task["id"])
+    except Exception as exc:
+        await client.send_markdown(
+            inbound.chat_id,
+            (
+                "**草案确认失败**\n"
+                f"{str(exc)[:500]}\n\n"
+                "草案仍保留，请补充或修正命令、指标后再次回复“确认”。"
+            ),
+            message_key("draft-confirm-error", inbound.message_id),
+        )
+
+
 async def handle_feishu_message(
     settings: Settings,
     inbound: FeishuInbound,
     graph: "ReproGraph | None" = None,
+    planner=plan_task_description,
 ) -> None:
     text = inbound.text.strip()
     lowered = text.lower()
@@ -474,6 +517,36 @@ async def handle_feishu_message(
         chat_id=inbound.chat_id,
         created_by_open_id=None if admin else inbound.sender_open_id,
     )
+    active_draft = get_active_repro_draft(
+        settings,
+        inbound.chat_id,
+        inbound.sender_open_id,
+    )
+
+    if lowered in {"确认", "确认执行", "开始执行", "ok", "execute"}:
+        if active_draft is None:
+            await client.send_markdown(
+                inbound.chat_id,
+                "当前没有待确认的任务草案。请先描述要复现的公开仓库、论文或预期指标。",
+                message_key("draft-confirm-empty", inbound.message_id),
+            )
+            return
+        await _confirm_natural_draft(settings, graph, inbound, active_draft)
+        return
+
+    if lowered in {"取消", "取消草案", "cancel"}:
+        cancelled = cancel_active_repro_draft(
+            settings,
+            inbound.chat_id,
+            inbound.sender_open_id,
+        )
+        if cancelled is not None:
+            await client.send_markdown(
+                inbound.chat_id,
+                f"已取消任务草案 `{cancelled['id']}`。已经进入执行队列的任务不受影响。",
+                message_key("draft-cancelled", inbound.message_id),
+            )
+        return
 
     if lowered in {"/help", "/guide", "帮助", "怎么用", "/start"}:
         await client.send_card(
@@ -535,6 +608,32 @@ async def handle_feishu_message(
     demo_match = DEMO_PATTERN.search(text)
     if demo_match:
         await _start_fixture(settings, graph, demo_match.group(1), inbound)
+        return
+
+    natural_trigger = bool(
+        REPO_URL_PATTERN.search(text)
+        or re.search(r"https?://", text, re.IGNORECASE)
+        or INTENT_PATTERN.search(text)
+        or (active_draft is not None and text)
+    )
+    if natural_trigger:
+        plan = await planner(
+            settings,
+            text,
+            active_draft,
+        )
+        draft = save_repro_draft(
+            settings,
+            chat_id=inbound.chat_id,
+            sender_open_id=inbound.sender_open_id,
+            source_text=text,
+            plan=plan,
+        )
+        await client.send_card(
+            inbound.chat_id,
+            draft_card_json(settings, draft),
+            message_key("draft", f"{draft['id']}:{inbound.message_id}"),
+        )
         return
 
     repo_match = REPO_URL_PATTERN.search(text)

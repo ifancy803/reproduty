@@ -12,6 +12,8 @@ DeepSeek 调用、容器运行、真实 GitHub 仓库复刻、多指标评估和
 
 - 飞书自建应用机器人接入，支持消息事件和结果通知。
 - 飞书应用名称为“科研复刻Agent”，支持启动主动引导和 `/help`。
+- 自然语言任务草案：无需记忆 `/repro` 参数，可读取公开仓库 README、依赖和入口文件，
+  生成可审阅草案；用户回复“确认”后才进入现有执行状态机。
 - LangGraph 有状态流程，包含计划、人工确认、准备、执行、评估、诊断和报告节点。
 - LangChain `ChatOpenAI` 适配 DeepSeek，未配置 Key 时自动使用规则回退。
 - SQLite 任务库与 LangGraph SQLite checkpointer。
@@ -217,6 +219,10 @@ curl http://127.0.0.1:8787/api/health
 .\scripts\package_linux_bundle.ps1
 ```
 
+阿里云 ECS 的生产部署使用 systemd、本地 Python、独立的飞书事件 sidecar
+和 Caddy 自动 HTTPS。完整步骤见
+[`deploy/ecs/README.md`](deploy/ecs/README.md)。
+
 ### 飞书网页应用配置
 
 1. 在飞书开发者后台的“添加应用能力”中添加“网页应用”。
@@ -255,6 +261,17 @@ REPRODUTY_FEISHU_BRIDGE_ENABLED=true
 /demo timeout
 /demo time-series-forecasting
 ```
+
+也可以直接用自然语言描述任务，例如：
+
+```text
+复现 https://github.com/octocat/Hello-World，accuracy 0.95，
+命令 {python} main.py，超时 120
+```
+
+Agent 会读取公开仓库的 README、依赖文件和入口文件，返回一张草案卡片，并明确区分
+用户指定、自动推断、待补充和风险提示。回复“确认”才开始执行；继续发送自然语言会修改
+当前草案；回复“取消”只取消尚未执行的任务草案。
 
 `/cv` 会直接创建并启动一个简单 CV 深度学习任务：
 16×16 灰度图形分类、卷积神经网络、训练与精度验证，全程约数秒。
@@ -355,10 +372,12 @@ backend/app/graph.py       LangGraph 流程
 backend/app/runner.py      受控本地执行器
 backend/app/llm.py         DeepSeek 与规则回退
 backend/app/feishu.py      飞书事件桥
+backend/app/natural.py     自然语言任务草案规划器
 backend/app/main.py        FastAPI 接口与静态前端
 frontend/src/              React 工作台
 fixtures/                  六个复现演示仓库
 docs/superpowers/          设计文档与实施计划
 deploy/linux/              Linux 免 Docker 部署脚本
+deploy/ecs/                阿里云 ECS + systemd + Caddy 部署
 TARGET_DEPLOYMENT_GUIDE.md 目标 Linux/飞书组织部署指南
 ```

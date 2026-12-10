@@ -135,6 +135,32 @@ CREATE TABLE IF NOT EXISTS llm_audit (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS repro_drafts (
+    id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    sender_open_id TEXT,
+    source_text TEXT NOT NULL,
+    title TEXT NOT NULL,
+    repo_url TEXT NOT NULL,
+    paper_url TEXT,
+    commit_sha TEXT,
+    expected_metrics TEXT NOT NULL,
+    metric_tolerances TEXT NOT NULL,
+    setup_commands TEXT NOT NULL,
+    run_command TEXT NOT NULL,
+    smoke_command TEXT NOT NULL,
+    timeout_seconds INTEGER NOT NULL,
+    missing_fields TEXT NOT NULL,
+    assumptions TEXT NOT NULL,
+    warnings TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    status TEXT NOT NULL,
+    task_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_status_updated
 ON tasks(status, updated_at);
 
@@ -143,6 +169,13 @@ ON runs(task_id, attempt);
 
 CREATE INDEX IF NOT EXISTS idx_events_task_created
 ON task_events(task_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_repro_drafts_owner_updated
+ON repro_drafts(chat_id, sender_open_id, updated_at);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_repro_drafts_one_active
+ON repro_drafts(chat_id, sender_open_id)
+WHERE status IN ('COLLECTING', 'READY');
 """
 
 

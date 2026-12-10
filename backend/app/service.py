@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -763,3 +764,214 @@ def get_active_llm_profile(settings: Settings) -> dict[str, Any] | None:
             "SELECT * FROM llm_profiles WHERE is_active = 1 AND enabled = 1 LIMIT 1"
         ).fetchone()
     return dict(row) if row else None
+
+
+def _draft_id() -> str:
+    return f"draft_{uuid.uuid4().hex[:16]}"
+
+
+def _draft_row(row: Any) -> dict[str, Any]:
+    draft = dict(row)
+    for key, default in (
+        ("expected_metrics", {}),
+        ("metric_tolerances", {}),
+        ("setup_commands", []),
+        ("run_command", []),
+        ("smoke_command", []),
+        ("missing_fields", []),
+        ("assumptions", []),
+        ("warnings", []),
+        ("evidence", {}),
+    ):
+        draft[key] = json_loads(draft.get(key), default)
+    return draft
+
+
+def expire_repro_drafts(settings: Settings, *, chat_id: str | None = None, sender_open_id: str | None = None) -> None:
+    clauses = ["status IN ('COLLECTING', 'READY')", "expires_at <= ?"]
+    params: list[Any] = [utc_now()]
+    if chat_id is not None:
+        clauses.append("chat_id = ?")
+        params.append(chat_id)
+    if sender_open_id is not None:
+        clauses.append("COALESCE(sender_open_id, '') = ?")
+        params.append(sender_open_id)
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            f"UPDATE repro_drafts SET status = 'EXPIRED', updated_at = ? WHERE {' AND '.join(clauses)}",
+            (utc_now(), *params),
+        )
+
+
+def get_active_repro_draft(
+    settings: Settings,
+    chat_id: str,
+    sender_open_id: str | None,
+) -> dict[str, Any] | None:
+    expire_repro_drafts(settings, chat_id=chat_id, sender_open_id=sender_open_id or "")
+    with connect(settings.db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT * FROM repro_drafts
+            WHERE chat_id = ? AND COALESCE(sender_open_id, '') = ?
+              AND status IN ('COLLECTING', 'READY')
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (chat_id, sender_open_id or ""),
+        ).fetchone()
+    return _draft_row(row) if row else None
+
+
+def save_repro_draft(
+    settings: Settings,
+    *,
+    chat_id: str,
+    sender_open_id: str | None,
+    source_text: str,
+    plan: dict[str, Any],
+) -> dict[str, Any]:
+    now = utc_now()
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(hours=24)
+    ).isoformat(timespec="seconds")
+    active = get_active_repro_draft(settings, chat_id, sender_open_id)
+    values = (
+        str(plan.get("title") or "自然语言复现任务")[:120],
+        str(plan.get("repo_url") or ""),
+        plan.get("paper_url"),
+        plan.get("commit_sha"),
+        json_dumps(plan.get("expected_metrics") or {}),
+        json_dumps(plan.get("metric_tolerances") or {}),
+        json_dumps(plan.get("setup_commands") or []),
+        json_dumps(plan.get("run_command") or []),
+        json_dumps(plan.get("smoke_command") or []),
+        max(10, min(900, int(plan.get("timeout_seconds") or 900))),
+        json_dumps(plan.get("missing_fields") or []),
+        json_dumps(plan.get("assumptions") or []),
+        json_dumps(plan.get("warnings") or []),
+        json_dumps(plan.get("evidence") or {}),
+        str(plan.get("status") or "COLLECTING"),
+        source_text,
+    )
+    with transaction(settings.db_path) as connection:
+        if active is not None:
+            draft_id = active["id"]
+            connection.execute(
+                """
+                UPDATE repro_drafts SET
+                    title = ?, repo_url = ?, paper_url = ?, commit_sha = ?,
+                    expected_metrics = ?, metric_tolerances = ?,
+                    setup_commands = ?, run_command = ?, smoke_command = ?,
+                    timeout_seconds = ?, missing_fields = ?, assumptions = ?,
+                    warnings = ?, evidence = ?, status = ?, source_text = ?,
+                    updated_at = ?, expires_at = ?
+                WHERE id = ?
+                """,
+                (*values, now, expires_at, draft_id),
+            )
+        else:
+            draft_id = _draft_id()
+            connection.execute(
+                """
+                INSERT INTO repro_drafts(
+                    id, chat_id, sender_open_id, source_text, title, repo_url,
+                    paper_url, commit_sha, expected_metrics, metric_tolerances,
+                    setup_commands, run_command, smoke_command, timeout_seconds,
+                    missing_fields, assumptions, warnings, evidence, status,
+                    task_id, created_at, updated_at, expires_at
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?
+                )
+                """,
+                (
+                    draft_id,
+                    chat_id,
+                    sender_open_id,
+                    source_text,
+                    values[0],
+                    values[1],
+                    values[2],
+                    values[3],
+                    values[4],
+                    values[5],
+                    values[6],
+                    values[7],
+                    values[8],
+                    values[9],
+                    values[10],
+                    values[11],
+                    values[12],
+                    values[13],
+                    values[14],
+                    now,
+                    now,
+                    expires_at,
+                ),
+            )
+        row = connection.execute(
+            "SELECT * FROM repro_drafts WHERE id = ?",
+            (draft_id,),
+        ).fetchone()
+    return _draft_row(row)
+
+
+def mark_repro_draft_created(
+    settings: Settings,
+    draft_id: str,
+    task_id: str,
+) -> dict[str, Any]:
+    with transaction(settings.db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM repro_drafts WHERE id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ServiceError("任务草案不存在")
+        if row["status"] != "READY":
+            raise ServiceError("只有信息完整的草案才能确认")
+        connection.execute(
+            """
+            UPDATE repro_drafts
+            SET status = 'CREATED', task_id = ?, updated_at = ?
+            WHERE id = ? AND status = 'READY'
+            """,
+            (task_id, utc_now(), draft_id),
+        )
+        planner_mode = json_loads(row["evidence"], {}).get("planner_mode", "rules")
+        connection.execute(
+            """
+            INSERT INTO task_events(task_id, event_type, message, created_at)
+            VALUES (?, 'NATURAL_DRAFT_CONFIRMED', ?, ?)
+            """,
+            (
+                task_id,
+                f"自然语言草案 {draft_id} 已确认（规划方式：{planner_mode}）",
+                utc_now(),
+            ),
+        )
+        updated = connection.execute(
+            "SELECT * FROM repro_drafts WHERE id = ?",
+            (draft_id,),
+        ).fetchone()
+    return _draft_row(updated)
+
+
+def cancel_active_repro_draft(
+    settings: Settings,
+    chat_id: str,
+    sender_open_id: str | None,
+) -> dict[str, Any] | None:
+    draft = get_active_repro_draft(settings, chat_id, sender_open_id)
+    if draft is None:
+        return None
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            """
+            UPDATE repro_drafts SET status = 'CANCELLED', updated_at = ?
+            WHERE id = ? AND status IN ('COLLECTING', 'READY')
+            """,
+            (utc_now(), draft["id"]),
+        )
+    draft["status"] = "CANCELLED"
+    return draft

@@ -480,7 +480,14 @@ def metrics_overview(request: Request):
 
 
 @app.post("/api/feishu/inbound")
-async def feishu_inbound(payload: FeishuInbound):
+async def feishu_inbound(payload: FeishuInbound, request: Request):
+    supplied = request.headers.get("X-ReproDuty-Sidecar-Token", "")
+    if (
+        not settings.access_token
+        or not supplied
+        or not hmac.compare_digest(settings.access_token, supplied)
+    ):
+        raise HTTPException(status_code=403, detail="无效的飞书 sidecar 凭据")
     await handle_feishu_message(settings, payload, app.state.repro_graph)
     return {"ok": True}
 

@@ -396,6 +396,8 @@ def guide_card(settings: Settings) -> dict[str, Any]:
                     "content": (
                         "**怎么用**\n"
                         "直接在这个会话里发指令，任务的受理、进度和报告都会推回这里。\n\n"
+                        "也可以直接说：`复现 https://github.com/…，accuracy 0.93，"
+                        "命令 {python} train.py`。机器人会先生成草案，回复“确认”后执行。\n\n"
                         "`/cv`　跑一个轻量 CV 复现（约数秒）\n"
                         "`/demo success`　成功复现样例\n"
                         "`/demo metric-mismatch`　指标未达标样例\n"
@@ -415,6 +417,125 @@ def guide_card(settings: Settings) -> dict[str, Any]:
                     "text_size": "notation",
                 },
             ],
+        },
+    }
+
+
+def draft_card(settings: Settings, draft: dict[str, Any]) -> dict[str, Any]:
+    ready = draft.get("status") == "READY"
+    metrics = draft.get("expected_metrics") or {}
+    tolerances = draft.get("metric_tolerances") or {}
+    metric_lines = "\n".join(
+        f"- `{name}` = **{_fmt(value)}**　容差 ±{_fmt(tolerances.get(name))}"
+        for name, value in metrics.items()
+    ) or "- 待补充"
+    command = " ".join(draft.get("run_command") or []) or "待补充"
+    evidence = draft.get("evidence") or {}
+    user_fields = set(evidence.get("user_fields") or [])
+    field_labels = {
+        "repo_url": "仓库地址",
+        "paper_url": "论文地址",
+        "expected_metrics": "预期指标",
+        "metric_tolerances": "指标容差",
+        "run_command": "运行命令",
+        "timeout_seconds": "执行超时",
+        "commit_sha": "Commit",
+    }
+    user_text = "、".join(field_labels.get(item, item) for item in sorted(user_fields)) or "暂未识别"
+    assumptions = draft.get("assumptions") or []
+    warnings = draft.get("warnings") or []
+    missing = draft.get("missing_fields") or []
+    missing_labels = {
+        "repo_url": "公开仓库 HTTPS 地址",
+        "expected_metrics": "至少一个可核验指标，例如 accuracy 0.93",
+        "run_command": "受控启动命令，例如 {python} train.py",
+        "validation": "需要修正的任务参数或安全校验问题",
+    }
+    missing_text = "\n".join(
+        f"- {missing_labels.get(item, item)}" for item in missing
+    )
+    detail = (
+        f"**仓库**\n{draft.get('repo_url') or '待补充'}\n\n"
+        f"**论文**\n{draft.get('paper_url') or '未指定'}\n\n"
+        f"**运行命令**\n`{command}`\n\n"
+        f"**预期指标**\n{metric_lines}\n\n"
+        f"**执行上限**\n{draft.get('timeout_seconds') or 900} 秒"
+    )
+    elements: list[dict[str, Any]] = [
+        {
+            "tag": "markdown",
+            "content": detail,
+        },
+        {
+            "tag": "markdown",
+            "content": f"**用户指定**\n{user_text}",
+            "text_size": "notation",
+        },
+    ]
+    if assumptions:
+        elements.append(
+            {
+                "tag": "markdown",
+                "content": "**自动推断**\n" + "\n".join(f"- {item}" for item in assumptions[:5]),
+                "text_size": "notation",
+            }
+        )
+    if warnings:
+        elements.append(
+            {
+                "tag": "markdown",
+                "content": "**风险提示**\n" + "\n".join(f"- {item}" for item in warnings[:5]),
+            }
+        )
+    if missing_text:
+        elements.append(
+            {
+                "tag": "markdown",
+                "content": (
+                    f"**还需补充**\n{missing_text}\n\n"
+                    "直接用自然语言回复即可，例如："
+                    "`指标 accuracy 0.93，命令 {python} train.py`"
+                ),
+            }
+        )
+    else:
+        elements.append(
+            {
+                "tag": "markdown",
+                "content": "**回复“确认”开始执行**；回复补充内容可修改草案，回复“取消”仅取消本草案。",
+            }
+        )
+    elements.append(
+        {
+            "tag": "markdown",
+            "content": (
+                f"<font color='grey'>草案 {draft['id']} · "
+                f"规划方式 {evidence.get('planner_mode') or 'rules'} · "
+                "确认前不会下载依赖或运行仓库代码</font>"
+            ),
+            "text_size": "notation",
+        }
+    )
+    return {
+        "schema": "2.0",
+        "config": {
+            "update_multi": True,
+            "width_mode": "default",
+            "summary": {
+                "content": f"任务草案：{draft.get('title') or '待补充'}（{'可确认' if ready else '需补充'}）"
+            },
+        },
+        "header": _header(
+            "复现任务草案",
+            f"{draft['id']} · {draft.get('title') or '待补充'}",
+            "turquoise" if ready else "orange",
+            ("可确认" if ready else "需补充", "green" if ready else "orange"),
+        ),
+        "body": {
+            "direction": "vertical",
+            "padding": "12px 12px 18px 12px",
+            "vertical_spacing": "7px",
+            "elements": elements,
         },
     }
 
@@ -441,3 +562,7 @@ def tasks_card_json(settings: Settings, tasks: list[dict[str, Any]]) -> str:
 
 def guide_card_json(settings: Settings) -> str:
     return json_dumps(guide_card(settings))
+
+
+def draft_card_json(settings: Settings, draft: dict[str, Any]) -> str:
+    return json_dumps(draft_card(settings, draft))
