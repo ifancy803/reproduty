@@ -41,9 +41,17 @@ sudo systemctl enable --now reproduty-worker
 ## 3. Windows Worker
 
 ```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple .\backend
 Copy-Item .env.worker.example .env.worker
 # 编辑 .env.worker，填入控制面地址和 Worker Token
 .\scripts\run_remote_worker.ps1
+```
+
+Windows 的 `.env.worker` 需要把项目根目录改为实际路径，例如：
+
+```dotenv
+REPRODUTY_PROJECT_ROOT=D:\reproduty
 ```
 
 可通过任务计划程序设置登录后自动启动：
