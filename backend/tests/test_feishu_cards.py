@@ -1,5 +1,12 @@
 from app.feishu import message_key
-from app.feishu_cards import ack_card, guide_card, tasks_card, task_card
+from app.feishu_cards import (
+    ack_card,
+    draft_card,
+    guide_card,
+    progress_card,
+    tasks_card,
+    task_card,
+)
 from app.worker import notification_key
 
 
@@ -53,6 +60,71 @@ def test_ack_and_task_list_cards_link_to_console(test_settings):
     listing = tasks_card(test_settings, [task])
     assert "https://reproduty.example/tasks/rt_demo" in str(ack)
     assert "https://reproduty.example/tasks" in str(listing)
+
+
+def test_console_entry_is_above_verbose_task_details(test_settings):
+    task = {
+        "id": "rt_long",
+        "title": "长命令任务",
+        "status": "RUNNING",
+        "repo_url": "https://github.com/example/repository",
+        "expected_metrics": {"accuracy": 0.9},
+        "run_command": ["{python}", "-c", "A" * 2000],
+        "timeout_seconds": 60,
+        "fixture_key": None,
+    }
+
+    progress = progress_card(test_settings, task, 3)
+    final = task_card(test_settings, task)
+    for card in (progress, final):
+        elements = card["body"]["elements"]
+        console_index = next(
+            index
+            for index, element in enumerate(elements)
+            if element.get("tag") == "markdown"
+            and "打开任务控制台" in str(element)
+        )
+        assert console_index <= 2
+        assert "https://reproduty.example/tasks/rt_long" in str(elements[console_index])
+        assert "A" * 2000 not in str(card)
+    assert "完整命令见控制台" in str(final)
+
+
+def test_all_interactive_cards_have_visible_console_link(test_settings):
+    task = {
+        "id": "rt_demo",
+        "title": "验证入口",
+        "status": "QUEUED",
+        "repo_url": "https://github.com/example/repository",
+        "expected_metrics": {"accuracy": 0.9},
+        "run_command": ["{python}", "main.py"],
+        "timeout_seconds": 60,
+        "fixture_key": None,
+    }
+    draft = {
+        "id": "dr_demo",
+        "title": "草案",
+        "status": "READY",
+        "repo_url": "https://github.com/example/repository",
+        "expected_metrics": {"accuracy": 0.9},
+        "metric_tolerances": {"accuracy": 0.01},
+        "run_command": ["{python}", "main.py"],
+        "timeout_seconds": 60,
+        "evidence": {},
+    }
+    cards = [
+        guide_card(test_settings),
+        draft_card(test_settings, draft),
+        ack_card(test_settings, task),
+        progress_card(test_settings, task, 1),
+        tasks_card(test_settings, [task]),
+        task_card(test_settings, task),
+    ]
+
+    for card in cards:
+        assert "**[" in str(card)
+        assert "https://reproduty.example" in str(card)
+        assert "open_url" in str(card)
 
 
 def test_final_notification_key_fits_feishu_limit():
