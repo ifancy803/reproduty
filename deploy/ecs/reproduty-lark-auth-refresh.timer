@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh ReproDuty Feishu document service grant periodically
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+Persistent=true
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

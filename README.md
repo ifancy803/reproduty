@@ -251,6 +251,9 @@ curl http://127.0.0.1:8787/api/health
 lark-cli auth login --domain docs,drive,contact
 ```
 
+ECS 部署会安装 `reproduty-lark-auth-refresh.timer`，每 30 分钟使用
+`offline_access` 自动续期文档服务授权，避免刷新令牌过期后归档中断。
+
 生产环境配置：
 
 ```dotenv

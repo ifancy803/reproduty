@@ -132,9 +132,12 @@ sed -i 's/^REPRODUTY_FEISHU_BRIDGE_ENABLED=.*/REPRODUTY_FEISHU_BRIDGE_ENABLED=fa
   "$APP_DIR/.env.production"
 install -m 0644 "$APP_DIR/deploy/ecs/reproduty.service" /etc/systemd/system/reproduty.service
 install -m 0644 "$APP_DIR/deploy/ecs/reproduty-feishu.service" /etc/systemd/system/reproduty-feishu.service
+install -m 0644 "$APP_DIR/deploy/ecs/reproduty-lark-auth-refresh.service" /etc/systemd/system/reproduty-lark-auth-refresh.service
+install -m 0644 "$APP_DIR/deploy/ecs/reproduty-lark-auth-refresh.timer" /etc/systemd/system/reproduty-lark-auth-refresh.timer
 install -m 0644 "$APP_DIR/deploy/ecs/caddy.service" /etc/systemd/system/caddy.service
 systemctl daemon-reload
 systemctl enable reproduty.service reproduty-feishu.service caddy.service
+systemctl enable --now reproduty-lark-auth-refresh.timer
 systemctl restart reproduty.service reproduty-feishu.service caddy.service
 
 log "等待服务健康检查"
