@@ -36,6 +36,8 @@ class Settings:
     max_log_bytes: int
     trusted_git_hosts: tuple[str, ...]
     allowed_executables: tuple[str, ...]
+    repair_enabled: bool
+    repair_max_attempts: int
     deepseek_api_key: str
     deepseek_base_url: str
     deepseek_model: str
@@ -94,6 +96,8 @@ def load_settings() -> Settings:
             ).split(",")
             if name.strip()
         ),
+        repair_enabled=_env_bool("REPRODUTY_REPAIR_ENABLED", True),
+        repair_max_attempts=int(os.getenv("REPRODUTY_REPAIR_MAX_ATTEMPTS", "3")),
         deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", ""),
         deepseek_base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip(
             "/"

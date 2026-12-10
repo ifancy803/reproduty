@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import AsyncExitStack
 from typing import Any, TypedDict
 
@@ -12,6 +13,7 @@ from .config import Settings
 from .consistency import consistency_summary, match_paper_spec, scan_repository
 from .llm import LLMClient, RuleBasedDiagnostician, get_llm
 from .reporting import extract_metrics, write_report
+from .repair import propose_repair
 from .runner import (
     LocalTrustedRunner,
     RunnerError,
@@ -23,6 +25,7 @@ from .service import (
     add_evidence,
     add_metric_observations,
     add_task_event,
+    clear_metric_observations,
     finish_run,
     get_task,
     get_paper_spec,
@@ -50,6 +53,9 @@ class GraphState(TypedDict, total=False):
     metrics: list[dict[str, Any]]
     diagnosis: dict[str, Any]
     consistency: dict[str, Any]
+    repair_count: int
+    repair_setup_commands: list[list[str]]
+    repair_plan: dict[str, Any]
     final_status: str
     error: dict[str, Any]
 
@@ -82,6 +88,7 @@ class ReproGraph:
         graph.add_node("execute", self._execute)
         graph.add_node("evaluate", self._evaluate)
         graph.add_node("diagnose", self._diagnose)
+        graph.add_node("repair", self._repair)
         graph.add_node("finalize", self._finalize)
 
         graph.add_edge(START, "plan")
@@ -95,7 +102,12 @@ class ReproGraph:
         graph.add_edge("prepare", "execute")
         graph.add_edge("execute", "evaluate")
         graph.add_edge("evaluate", "diagnose")
-        graph.add_edge("diagnose", "finalize")
+        graph.add_edge("diagnose", "repair")
+        graph.add_conditional_edges(
+            "repair",
+            self._repair_route,
+            {"execute": "execute", "finalize": "finalize"},
+        )
         graph.add_edge("finalize", END)
         return graph
 
@@ -198,9 +210,14 @@ class ReproGraph:
     async def _execute(self, state: GraphState) -> dict[str, Any]:
         task = get_task(self.settings, state["task_id"])
         assert state.get("run_id")
+        run_task = dict(task)
+        run_task["setup_commands"] = [
+            *task.get("setup_commands", []),
+            *state.get("repair_setup_commands", []),
+        ]
         try:
             result: RunnerResult = await asyncio.to_thread(
-                self.runner.run, task, state["run_id"]
+                self.runner.run, run_task, state["run_id"]
             )
         except RunnerSetupError as exc:
             if exc.runner_result.commit_sha:
@@ -361,6 +378,7 @@ class ReproGraph:
                 task["expected_metrics"],
                 task["metric_tolerances"],
             )
+        clear_metric_observations(self.settings, state["run_id"])
         add_metric_observations(self.settings, state["run_id"], observations)
         return {"metrics": observations}
 
@@ -422,6 +440,72 @@ class ReproGraph:
             )
         return {"diagnosis": diagnosis}
 
+    async def _repair(self, state: GraphState) -> dict[str, Any]:
+        task = get_task(self.settings, state["task_id"])
+        attempts = int(state.get("repair_count", 0))
+        diagnosis = state.get("diagnosis", {})
+        error_kind = str((state.get("error") or {}).get("kind") or "")
+        if not self.settings.repair_enabled or attempts >= self.settings.repair_max_attempts:
+            return {}
+        if error_kind and error_kind != "SETUP_FAILED":
+            return {}
+        plan = await propose_repair(
+            self.settings,
+            self.llm,
+            task=task,
+            diagnosis=diagnosis,
+            log_text=state.get("output", ""),
+            metrics=state.get("metrics", []),
+        )
+        commands = plan.get("commands") or []
+        if not commands:
+            return {}
+        add_task_event(
+            self.settings,
+            task["id"],
+            "REPAIR_ATTEMPT",
+            f"第 {attempts + 1} 次自动修复：{plan.get('summary', '')}",
+        )
+        add_evidence(
+            self.settings,
+            state["run_id"],
+            "REPAIR_PLAN",
+            json.dumps(
+                {
+                    "attempt": attempts + 1,
+                    "summary": plan.get("summary"),
+                    "reason": plan.get("reason"),
+                    "commands": commands,
+                    "mode": plan.get("mode"),
+                },
+                ensure_ascii=False,
+            ),
+        )
+        set_task_status(
+            self.settings,
+            task["id"],
+            TaskStatus.RUNNING,
+            f"执行自动修复（第 {attempts + 1} 次）",
+            "修复命令已生成，正在重新执行",
+        )
+        return {
+            "repair_count": attempts + 1,
+            "repair_setup_commands": [
+                *state.get("repair_setup_commands", []),
+                *commands,
+            ],
+            "repair_plan": plan,
+        }
+
+    def _repair_route(self, state: GraphState) -> str:
+        plan = state.get("repair_plan") or {}
+        if (
+            plan.get("commands")
+            and int(state.get("repair_count", 0)) <= self.settings.repair_max_attempts
+        ):
+            return "execute"
+        return "finalize"
+
     def _finalize(self, state: GraphState) -> dict[str, Any]:
         task = get_task(self.settings, state["task_id"])
         diagnosis = state.get("diagnosis", {})
@@ -455,7 +539,12 @@ class ReproGraph:
             self.settings,
             task["id"],
             "REPRODUCTION_FINISHED",
-            "执行证据与复现报告已归档",
+            "执行证据与复现报告已归档"
+            + (
+                f"；自动修复尝试 {state.get('repair_count', 0)} 次"
+                if state.get("repair_count")
+                else ""
+            ),
         )
         write_report(self.settings, get_task(self.settings, task["id"]))
         return {"final_status": target.value}

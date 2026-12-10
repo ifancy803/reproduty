@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from app.db import init_db
@@ -103,5 +105,32 @@ async def test_graph_records_paper_consistency_evidence(test_settings):
         assert updated is not None
         statuses = {item["id"]: item["status"] for item in updated["spec"]["requirements"]}
         assert statuses["req-02"] == "verified"
+    finally:
+        await graph.close()
+
+
+async def test_graph_repairs_dependency_failure_within_budget(test_settings):
+    ensure_directories(test_settings.workspace_dir, test_settings.report_dir)
+    settings = replace(
+        test_settings,
+        repair_enabled=True,
+        repair_max_attempts=1,
+    )
+    init_db(settings.db_path)
+    task = create_task(
+        settings,
+        TaskCreate(title="Dependency repair", fixture_key="dependency-failure"),
+    )
+    graph = ReproGraph(settings)
+    await graph.setup()
+    try:
+        await graph.initialize_task(task["id"])
+        confirm_task(settings, task["id"])
+        worker = ReproWorker(settings, graph)
+        assert await worker.run_once() is True
+        detail = get_task(settings, task["id"])
+        assert detail["status"] == "NEEDS_HUMAN"
+        assert any(event["event_type"] == "REPAIR_ATTEMPT" for event in detail["events"])
+        assert any(item["kind"] == "REPAIR_PLAN" for item in detail["runs"][0]["evidence"])
     finally:
         await graph.close()

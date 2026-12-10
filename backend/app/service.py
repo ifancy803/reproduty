@@ -507,6 +507,14 @@ def add_metric_observations(settings: Settings, run_id: str, observations: list[
         )
 
 
+def clear_metric_observations(settings: Settings, run_id: str) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            "DELETE FROM metric_observations WHERE run_id = ?",
+            (run_id,),
+        )
+
+
 def mark_feishu_processed(settings: Settings, message_id: str) -> bool:
     try:
         with transaction(settings.db_path) as connection:
