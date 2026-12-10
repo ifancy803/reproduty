@@ -47,7 +47,7 @@ def test_acceptance_document_has_uniform_title_and_creator(test_settings):
             "failure_category": None,
             "diagnosis": {"summary": "ok", "confidence": 0.99, "mode": "test"},
             "environment_snapshot": {
-                "python": "3.12",
+                "python": r"F:\private\.venv\Scripts\python.exe",
                 "workspace": r"F:\private\data\workspaces\rt_demo\run_demo",
             },
             "metrics": [
@@ -89,6 +89,8 @@ def test_acceptance_document_has_uniform_title_and_creator(test_settings):
     assert "`ou_demo`" in content
     assert "任务控制台" in content
     assert "data\\workspaces" not in content
+    assert "F:\\private" not in content
+    assert '"python": "python.exe"' in content
 
 
 @pytest.mark.asyncio
