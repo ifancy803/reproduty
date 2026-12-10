@@ -118,6 +118,9 @@ cat > /etc/caddy/Caddyfile <<EOF
 https://${SITE_ADDRESS} {
     encode zstd gzip
     reverse_proxy 127.0.0.1:8787
+    log {
+        output discard
+    }
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
         X-Content-Type-Options "nosniff"
