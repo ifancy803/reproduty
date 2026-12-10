@@ -1,0 +1,18 @@
+{
+    # Existing ECS keeps :80 for another application.
+    http_port 8080
+    https_port 443
+}
+
+https://reproduty.101.37.12.137.sslip.io {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8787
+    log {
+        output discard
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+}
