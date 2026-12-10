@@ -27,6 +27,7 @@ class TaskCreate(BaseModel):
     metric_tolerances: dict[str, float] = Field(default_factory=dict)
     setup_commands: list[list[str]] = Field(default_factory=list)
     run_command: list[str] = Field(default_factory=list)
+    smoke_command: list[str] = Field(default_factory=list)
     timeout_seconds: int = Field(default=60, ge=1, le=900)
     feishu_chat_id: str | None = None
     feishu_message_id: str | None = None
@@ -84,7 +85,10 @@ class TaskCreate(BaseModel):
             if not math.isfinite(tolerance) or tolerance < 0:
                 raise ValueError(f"指标 {name} 的容差必须是非负有限数值")
 
-        for command in [*self.setup_commands, self.run_command]:
+        command_groups: list[list[str]] = [*self.setup_commands, self.run_command]
+        if self.smoke_command:
+            command_groups.append(self.smoke_command)
+        for command in command_groups:
             if not command or any(not str(item).strip() for item in command):
                 raise ValueError("命令及命令参数不能为空")
             if any("\x00" in str(item) for item in command):
@@ -97,11 +101,68 @@ class ActionNote(BaseModel):
     assignee_open_id: str | None = None
 
 
+class PaperAnalysisRequest(BaseModel):
+    paper_url: str | None = None
+    paper_text: str | None = Field(default=None, max_length=200_000)
+
+    @model_validator(mode="after")
+    def validate_payload(self) -> "PaperAnalysisRequest":
+        if not (self.paper_url or self.paper_text):
+            raise ValueError("必须提供 paper_url 或 paper_text")
+        return self
+
+
+class LlmProfileCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    provider: str = Field(default="openai-compatible", max_length=60)
+    model: str = Field(min_length=2, max_length=160)
+    base_url: str = Field(min_length=8, max_length=500)
+    api_key: str = Field(min_length=8, max_length=500)
+    temperature: float = Field(default=0.1, ge=0, le=2)
+    timeout_seconds: int = Field(default=30, ge=5, le=300)
+    enabled: bool = True
+
+
+class LlmProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=80)
+    provider: str | None = Field(default=None, max_length=60)
+    model: str | None = Field(default=None, min_length=2, max_length=160)
+    base_url: str | None = Field(default=None, min_length=8, max_length=500)
+    api_key: str | None = Field(default=None, min_length=8, max_length=500)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    timeout_seconds: int | None = Field(default=None, ge=5, le=300)
+    enabled: bool | None = None
+
+
 class FeishuInbound(BaseModel):
     text: str
     chat_id: str
     message_id: str
     sender_open_id: str | None = None
+
+
+class WorkerStageUpdate(BaseModel):
+    status: Literal["PREPARING", "RUNNING", "EVALUATING"]
+    message: str = Field(min_length=2, max_length=300)
+    detail: str | None = Field(default=None, max_length=1000)
+
+
+class WorkerEvidenceItem(BaseModel):
+    kind: str = Field(min_length=2, max_length=80)
+    content: str = Field(min_length=1, max_length=200_000)
+    locator: str | None = Field(default=None, max_length=500)
+
+
+class WorkerCompleteRequest(BaseModel):
+    output: str = Field(default="", max_length=500_000)
+    exit_code: int | None = None
+    timed_out: bool = False
+    duration_seconds: float | None = Field(default=None, ge=0)
+    environment_snapshot: dict[str, Any] = Field(default_factory=dict)
+    commit_sha: str | None = None
+    error_kind: str | None = Field(default=None, max_length=80)
+    error_message: str | None = Field(default=None, max_length=2000)
+    evidence: list[WorkerEvidenceItem] = Field(default_factory=list)
 
 
 class ApiMessage(BaseModel):

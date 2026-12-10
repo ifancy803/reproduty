@@ -25,6 +25,7 @@ def test_authorization_url_contains_signed_state(test_settings):
     auth = FeishuAuth(_auth_settings(test_settings))
     parsed = urlparse(auth.authorization_url("/tasks?view=mine"))
     query = parse_qs(parsed.query)
+    assert parsed.path == "/oauth/v3/authorize"
     assert query["client_id"] == ["cli_test"]
     assert query["response_type"] == ["code"]
     assert auth.verify_state(query["state"][0]) == "/tasks?view=mine"

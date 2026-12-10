@@ -3,7 +3,7 @@
 > A Feishu-native research reproduction duty agent built with LangGraph, FastAPI,
 > SQLite and a trusted local execution gateway.
 
-科研复现值班号：从飞书或 Web 提交公开论文代码，使用 LangGraph 编排复现流程，在受控本地执行器中运行代码，并将论文指标、运行日志、失败归因和人工接管记录整理为可审计的复现报告。
+科研复刻Agent：从飞书或 Web 提交公开论文代码，使用 LangGraph 编排复现流程，在受控本地执行器中运行代码，并将论文指标、运行日志、失败归因和人工接管记录整理为可审计的复现报告。
 
 当前仓库是课题组内部试用版，已经验证飞书 OAuth、机器人文本消息、Card 2.0、
 DeepSeek 调用、容器运行、真实 GitHub 仓库复刻、多指标评估和重启持久化。
@@ -11,14 +11,26 @@ DeepSeek 调用、容器运行、真实 GitHub 仓库复刻、多指标评估和
 ## 当前能力
 
 - 飞书自建应用机器人接入，支持消息事件和结果通知。
-- 飞书应用名称为“科研复现值班号”，支持启动主动引导和 `/help`。
+- 飞书应用名称为“科研复刻Agent”，支持启动主动引导和 `/help`。
+- 自然语言任务草案：无需记忆 `/repro` 参数，可读取公开仓库 README、依赖和入口文件，
+  生成可审阅草案；用户回复“确认”后才进入现有执行状态机。
 - LangGraph 有状态流程，包含计划、人工确认、准备、执行、评估、诊断和报告节点。
 - LangChain `ChatOpenAI` 适配 DeepSeek，未配置 Key 时自动使用规则回退。
 - SQLite 任务库与 LangGraph SQLite checkpointer。
 - 受控本地执行器：任务目录隔离、命令白名单、日志脱敏、超时终止。
+- 论文解析：arXiv/网页/PDF 文本提取，生成结构化复现要求清单。
+- 论文-代码一致性：逐项把清单映射到仓库证据，标记已核验/不一致/待确认。
+- 冒烟验证：主实验前默认执行语法编译检查，支持自定义冒烟命令。
+- 自动修复循环：预算内生成安全修复命令并重跑，超限转人工。
+- 模型配置台：管理员可新增、测试、启停模型，密钥加密保存，任务级模型快照。
+- Docker 运行模式与 CPU/内存配额适配器；实验溯源清单记录文件哈希、commit 与命令。
 - 6 个确定性演示场景，覆盖通用流程、CV 和多指标时间序列；产品本身不限定学科。
 - Web 工作台：总览、任务创建、执行轨迹、日志、指标对比、报告下载。
 - 支持本机模式、共享令牌模式和强制飞书租户登录模式。
+- 目标飞书组织的全部成员均可通过飞书登录打开 Web 工作台；普通成员按本人任务隔离，
+  管理员额外拥有全局查看、重试和转人工权限。
+- 飞书会话按角色隔离：成员只能查看本人在当前会话的任务，管理员可查看当前会话全部任务。
+- Web 管理员可查看全局任务；管理员由 `REPRODUTY_ADMIN_OPEN_IDS` 配置。
 
 ## 技术结构
 
@@ -70,6 +82,24 @@ DEEPSEEK_API_KEY=你的密钥
 ```
 
 不要提交 `.env`。
+
+部署到课题组时，模型可以在“模型配置”管理页动态新增，密钥加密保存在本地数据库，
+不会回传给浏览器。加密主密钥使用：
+
+```dotenv
+REPRODUTY_LLM_SECRET_KEY=一段足够长的随机字符串
+```
+
+自动修复与执行模式可通过以下环境变量调整：
+
+```dotenv
+REPRODUTY_REPAIR_ENABLED=true
+REPRODUTY_REPAIR_MAX_ATTEMPTS=3
+REPRODUTY_RUNNER_MODE=local
+REPRODUTY_RUNNER_DOCKER_IMAGE=python:3.12-slim
+REPRODUTY_RUNNER_RESOURCE_CPUS=
+REPRODUTY_RUNNER_RESOURCE_MEMORY_MB=0
+```
 
 ## 启动
 
@@ -132,6 +162,12 @@ Copy-Item .env.production.example .env.production
 在 `.env.production` 中填写飞书应用凭证、租户 Key、内部 HTTPS 地址、
 DeepSeek Key 和会话密钥。会话密钥可这样生成：
 
+管理员飞书 Open ID 使用逗号分隔：
+
+```dotenv
+REPRODUTY_ADMIN_OPEN_IDS=ou_admin_1,ou_admin_2
+```
+
 ```powershell
 .\.venv312\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
@@ -185,6 +221,10 @@ curl http://127.0.0.1:8787/api/health
 .\scripts\package_linux_bundle.ps1
 ```
 
+阿里云 ECS 的生产部署使用 systemd、本地 Python、独立的飞书事件 sidecar
+和 Caddy 自动 HTTPS。完整步骤见
+[`deploy/ecs/README.md`](deploy/ecs/README.md)。
+
 ### 飞书网页应用配置
 
 1. 在飞书开发者后台的“添加应用能力”中添加“网页应用”。
@@ -223,6 +263,17 @@ REPRODUTY_FEISHU_BRIDGE_ENABLED=true
 /demo timeout
 /demo time-series-forecasting
 ```
+
+也可以直接用自然语言描述任务，例如：
+
+```text
+复现 https://github.com/octocat/Hello-World，accuracy 0.95，
+命令 {python} main.py，超时 120
+```
+
+Agent 会读取公开仓库的 README、依赖文件和入口文件，返回一张草案卡片，并明确区分
+用户指定、自动推断、待补充和风险提示。回复“确认”才开始执行；继续发送自然语言会修改
+当前草案；回复“取消”只取消尚未执行的任务草案。
 
 `/cv` 会直接创建并启动一个简单 CV 深度学习任务：
 16×16 灰度图形分类、卷积神经网络、训练与精度验证，全程约数秒。
@@ -323,10 +374,12 @@ backend/app/graph.py       LangGraph 流程
 backend/app/runner.py      受控本地执行器
 backend/app/llm.py         DeepSeek 与规则回退
 backend/app/feishu.py      飞书事件桥
+backend/app/natural.py     自然语言任务草案规划器
 backend/app/main.py        FastAPI 接口与静态前端
 frontend/src/              React 工作台
 fixtures/                  六个复现演示仓库
 docs/superpowers/          设计文档与实施计划
 deploy/linux/              Linux 免 Docker 部署脚本
+deploy/ecs/                阿里云 ECS + systemd + Caddy 部署
 TARGET_DEPLOYMENT_GUIDE.md 目标 Linux/飞书组织部署指南
 ```

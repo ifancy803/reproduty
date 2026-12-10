@@ -40,6 +40,7 @@ ALLOWED_TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
         TaskStatus.FAILED,
         TaskStatus.NEEDS_HUMAN,
         TaskStatus.CANCELLED,
+        TaskStatus.RUNNING,
     },
     TaskStatus.SUCCEEDED: set(),
     TaskStatus.FAILED: {TaskStatus.QUEUED, TaskStatus.NEEDS_HUMAN},

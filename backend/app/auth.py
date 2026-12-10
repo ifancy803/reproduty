@@ -63,7 +63,7 @@ class AuthUser:
 
 
 class FeishuAuth:
-    authorize_endpoint = "https://accounts.feishu.cn/open-apis/authen/v1/authorize"
+    authorize_endpoint = "https://accounts.feishu.cn/oauth/v3/authorize"
     token_endpoint = "https://accounts.feishu.cn/oauth/v3/token"
     user_info_endpoint = "https://open.feishu.cn/open-apis/authen/v1/user_info"
 

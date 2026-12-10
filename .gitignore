@@ -1,7 +1,9 @@
 .env
 .env.production
+.env.worker
 .venv/
 .venv312/
+.venv-repro/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -26,6 +28,7 @@ backend/dist/
 frontend/*.tsbuildinfo
 frontend/vite.config.js
 frontend/vite.config.d.ts
+docs/acceptance/rendered/
 *.log
 .DS_Store
 Thumbs.db

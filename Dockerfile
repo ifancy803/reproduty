@@ -36,6 +36,7 @@ RUN /app/.venv/bin/pip install --no-cache-dir /app/backend
 COPY fixtures /app/fixtures
 COPY --from=frontend-build /app/frontend/dist /app/frontend/dist
 COPY docker/entrypoint.sh /app/docker/entrypoint.sh
+COPY scripts/feishu_sidecar.py /app/scripts/feishu_sidecar.py
 RUN chmod +x /app/docker/entrypoint.sh \
     && mkdir -p /app/data/reports /app/data/workspaces /home/appuser/.lark-cli \
     && useradd --create-home --uid 10001 appuser \

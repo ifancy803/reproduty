@@ -18,6 +18,7 @@ def test_settings(tmp_path: Path):
         report_dir=data_dir / "reports",
         db_path=data_dir / "reproduty.db",
         graph_db_path=data_dir / "langgraph.db",
+        public_base_url="https://reproduty.example",
         worker_enabled=False,
         feishu_bridge_enabled=False,
         deepseek_api_key="",

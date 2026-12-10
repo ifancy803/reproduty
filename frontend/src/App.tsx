@@ -10,11 +10,13 @@ import {
   LogOut,
   Menu,
   ShieldCheck,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import { NavLink, Route, Routes } from "react-router-dom";
 import { ApiError, api } from "./api";
 import DashboardPage from "./pages/DashboardPage";
+import AdminLlmPage from "./pages/AdminLlmPage";
 import LoginPage from "./pages/LoginPage";
 import NewTaskPage from "./pages/NewTaskPage";
 import TaskPage from "./pages/TaskPage";
@@ -31,6 +33,7 @@ export default function App() {
   const [authMode, setAuthMode] = useState<"disabled" | "token" | "feishu">("feishu");
   const [authState, setAuthState] = useState<"loading" | "ready" | "required" | "error">("loading");
   const [userName, setUserName] = useState("");
+  const [userRole, setUserRole] = useState<"admin" | "member" | null>(null);
   const [authError, setAuthError] = useState("");
 
   useEffect(() => {
@@ -41,6 +44,7 @@ export default function App() {
         setAuthMode(health.auth_mode);
         const auth = await api.me();
         setUserName(auth.user?.name || "本地用户");
+        setUserRole(auth.user?.role ?? null);
         setAuthState("ready");
       } catch (reason) {
         if (reason instanceof ApiError && [401, 403].includes(reason.status)) {
@@ -92,7 +96,12 @@ export default function App() {
         </div>
 
         <nav className="nav-list">
-          {navItems.map(({ to, label, icon: Icon, end }) => (
+          {[
+            ...navItems,
+            ...(userRole === "admin"
+              ? [{ to: "/admin/llm", label: "模型配置", icon: SlidersHorizontal, end: false }]
+              : []),
+          ].map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
               to={to}
@@ -144,6 +153,9 @@ export default function App() {
           <Route path="/new" element={<NewTaskPage />} />
           <Route path="/tasks" element={<DashboardPage compact />} />
           <Route path="/tasks/:taskId" element={<TaskPage />} />
+          {userRole === "admin" && (
+            <Route path="/admin/llm" element={<AdminLlmPage />} />
+          )}
         </Routes>
       </main>
     </div>
