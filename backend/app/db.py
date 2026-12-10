@@ -25,8 +25,14 @@ CREATE TABLE IF NOT EXISTS tasks (
     status TEXT NOT NULL,
     status_detail TEXT,
     created_by_open_id TEXT,
+    created_by_name TEXT,
     feishu_chat_id TEXT,
     feishu_message_id TEXT,
+    acceptance_doc_token TEXT,
+    acceptance_doc_url TEXT,
+    acceptance_doc_status TEXT NOT NULL DEFAULT 'DISABLED',
+    acceptance_doc_error TEXT,
+    acceptance_doc_created_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -195,10 +201,26 @@ def init_db(db_path: Path) -> None:
             row["name"]
             for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
         }
-        if "smoke_command" not in columns:
-            connection.execute(
-                "ALTER TABLE tasks ADD COLUMN smoke_command TEXT NOT NULL DEFAULT '[]'"
-            )
+        migrations = {
+            "smoke_command": "TEXT NOT NULL DEFAULT '[]'",
+            "created_by_name": "TEXT",
+            "acceptance_doc_token": "TEXT",
+            "acceptance_doc_url": "TEXT",
+            "acceptance_doc_status": "TEXT NOT NULL DEFAULT 'DISABLED'",
+            "acceptance_doc_error": "TEXT",
+            "acceptance_doc_created_at": "TEXT",
+        }
+        for name, definition in migrations.items():
+            if name not in columns:
+                connection.execute(
+                    f"ALTER TABLE tasks ADD COLUMN {name} {definition}"
+                )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_tasks_acceptance_doc_status
+            ON tasks(acceptance_doc_status, updated_at)
+            """
+        )
 
 
 @contextmanager

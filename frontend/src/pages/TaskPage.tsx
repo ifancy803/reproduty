@@ -7,12 +7,16 @@ import {
   Clock3,
   Copy,
   Download,
+  ExternalLink,
+  FileCheck2,
   GitCommitHorizontal,
   Loader2,
   Play,
+  RefreshCw,
   RotateCcw,
   Square,
   UserRoundCheck,
+  UserRound,
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { ApiError, api } from "../api";
@@ -151,6 +155,10 @@ export default function TaskPage() {
           <div className="task-meta wide">
             <code>{shortRepo(task.repo_url)}</code>
             <span><GitCommitHorizontal size={14} /> {task.commit_sha || "HEAD"}</span>
+            <span>
+              <UserRound size={14} /> 发起人：
+              {task.created_by_name || task.created_by_open_id || "未记录"}
+            </span>
             <span><Clock3 size={14} /> {formatDate(task.created_at)}</span>
           </div>
         </div>
@@ -182,6 +190,64 @@ export default function TaskPage() {
       </section>
 
       {error && <div className="notice error">{error}</div>}
+
+      {["SUCCEEDED", "FAILED", "NEEDS_HUMAN", "CANCELLED"].includes(task.status) && (
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <span className="section-kicker">FEISHU ACCEPTANCE DOCUMENT</span>
+              <h3>飞书验收文档</h3>
+            </div>
+            {task.acceptance_doc_status === "CREATED" ? (
+              <span className="inline-result pass">已归档</span>
+            ) : task.acceptance_doc_status === "FAILED" ? (
+              <span className="inline-result fail">生成失败</span>
+            ) : (
+              <span className="inline-result">生成中</span>
+            )}
+          </div>
+          <div className="plan-row">
+            <span>文档状态</span>
+            <strong>{task.acceptance_doc_status || "DISABLED"}</strong>
+          </div>
+          {task.acceptance_doc_created_at && (
+            <div className="plan-row">
+              <span>生成时间</span>
+              <strong>{formatDate(task.acceptance_doc_created_at)}</strong>
+            </div>
+          )}
+          {task.acceptance_doc_error && (
+            <div className="notice error">{task.acceptance_doc_error}</div>
+          )}
+          <div className="task-actions">
+            {task.acceptance_doc_url && (
+              <a
+                className="button primary"
+                href={task.acceptance_doc_url}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <FileCheck2 size={16} /> 打开飞书验收文档
+                <ExternalLink size={15} />
+              </a>
+            )}
+            {task.acceptance_doc_status !== "CREATED" && (
+              <button
+                className="button secondary"
+                disabled={Boolean(busy)}
+                onClick={() => void action("acceptance-doc", () => api.retryAcceptanceDoc(task.id))}
+              >
+                {busy === "acceptance-doc" ? (
+                  <Loader2 className="spin" size={16} />
+                ) : (
+                  <RefreshCw size={16} />
+                )}
+                重新生成验收文档
+              </button>
+            )}
+          </div>
+        </section>
+      )}
 
       <div className="detail-grid">
         <section className="panel timeline-panel">

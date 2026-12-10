@@ -32,6 +32,7 @@ class TaskCreate(BaseModel):
     feishu_chat_id: str | None = None
     feishu_message_id: str | None = None
     created_by_open_id: str | None = None
+    created_by_name: str | None = Field(default=None, max_length=120)
 
     @model_validator(mode="after")
     def validate_source(self) -> "TaskCreate":

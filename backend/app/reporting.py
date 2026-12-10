@@ -54,7 +54,10 @@ def render_report(task: dict[str, Any], paper_payload: dict[str, Any] | None = N
         f"# 复现报告：{task['title']}",
         "",
         f"- 任务 ID：`{task['id']}`",
+        f"- 发起人：{task.get('created_by_name') or '未记录'}"
+        f"（`{task.get('created_by_open_id') or '未记录'}`）",
         f"- 当前状态：**{task['status']}**",
+        f"- 飞书验收文档：{task.get('acceptance_doc_url') or '尚未生成'}",
         f"- 仓库：{task['repo_url']}",
         f"- Commit：`{task.get('commit_sha') or '未指定'}`",
         f"- 论文：{task.get('paper_url') or '未指定'}",
