@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
+from .service import get_paper_spec
 
 
 METRIC_PATTERN = r"(?im)^\s*{name}\s*[:=]\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)\s*$"
@@ -33,7 +34,7 @@ def extract_metrics(
     return observations
 
 
-def render_report(task: dict[str, Any]) -> str:
+def render_report(task: dict[str, Any], paper_payload: dict[str, Any] | None = None) -> str:
     latest = task["runs"][-1] if task.get("runs") else None
     lines = [
         f"# 复现报告：{task['title']}",
@@ -84,6 +85,23 @@ def render_report(task: dict[str, Any]) -> str:
                 )
         else:
             lines.append("| - | - | - | - | 无指标 |")
+        if paper_payload:
+            spec = paper_payload.get("spec") or {}
+            requirements = spec.get("requirements") or []
+            counts = {"verified": 0, "mismatch": 0, "unclear": 0, "unverified": 0}
+            for requirement in requirements:
+                status = requirement.get("status", "unverified")
+                counts[status] = counts.get(status, 0) + 1
+            lines.extend(
+                [
+                    "",
+                    "## 论文-代码一致性",
+                    "",
+                    f"- 已核验：{counts['verified']} 项",
+                    f"- 不一致：{counts['mismatch']} 项",
+                    f"- 待确认：{counts['unclear']} 项",
+                ]
+            )
         lines.extend(["", "## 失败归因与证据", ""])
         if diagnosis.get("suggestions"):
             for suggestion in diagnosis["suggestions"]:
@@ -119,5 +137,6 @@ def render_report(task: dict[str, Any]) -> str:
 
 def write_report(settings: Settings, task: dict[str, Any]) -> Path:
     path = settings.report_dir / f"{task['id']}.md"
-    path.write_text(render_report(task), encoding="utf-8")
+    paper_payload = get_paper_spec(settings, task["id"])
+    path.write_text(render_report(task, paper_payload), encoding="utf-8")
     return path

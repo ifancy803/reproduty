@@ -9,6 +9,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from .config import Settings
+from .consistency import consistency_summary, match_paper_spec, scan_repository
 from .llm import LLMClient, RuleBasedDiagnostician, get_llm
 from .reporting import extract_metrics, write_report
 from .runner import LocalTrustedRunner, RunnerError, RunnerSetupError, RunnerResult
@@ -18,7 +19,9 @@ from .service import (
     add_task_event,
     finish_run,
     get_task,
+    get_paper_spec,
     set_task_status,
+    update_paper_spec,
     update_run_path,
     update_task_commit,
     update_task_detail,
@@ -40,6 +43,7 @@ class GraphState(TypedDict, total=False):
     environment_snapshot: dict[str, Any]
     metrics: list[dict[str, Any]]
     diagnosis: dict[str, Any]
+    consistency: dict[str, Any]
     final_status: str
     error: dict[str, Any]
 
@@ -200,6 +204,11 @@ class ReproGraph:
                     exc.runner_result.commit_sha,
                 )
             update_run_path(self.settings, state["run_id"], exc.runner_result.workspace)
+            consistency = await self._check_consistency(
+                state["run_id"],
+                task["id"],
+                exc.runner_result.workspace / "repository",
+            )
             output = exc.command_result.output or "依赖安装失败"
             add_evidence(
                 self.settings,
@@ -214,6 +223,7 @@ class ReproGraph:
                 "duration_seconds": exc.command_result.duration_seconds,
                 "environment_snapshot": exc.runner_result.environment_snapshot,
                 "error": {"kind": "SETUP_FAILED", "message": str(exc)},
+                "consistency": consistency,
             }
         except RunnerError as exc:
             add_evidence(self.settings, state["run_id"], "RUNNER_ERROR", str(exc))
@@ -244,6 +254,11 @@ class ReproGraph:
         if result.commit_sha:
             update_task_commit(self.settings, task["id"], result.commit_sha)
         update_run_path(self.settings, state["run_id"], result.workspace)
+        consistency = await self._check_consistency(
+            state["run_id"],
+            task["id"],
+            result.workspace / "repository",
+        )
         output = result.combined_output
         add_evidence(
             self.settings,
@@ -259,7 +274,30 @@ class ReproGraph:
             "duration_seconds": final.duration_seconds if final else None,
             "environment_snapshot": result.environment_snapshot,
             "error": {},
+            "consistency": consistency,
         }
+
+    async def _check_consistency(
+        self,
+        run_id: str,
+        task_id: str,
+        repository: Any,
+    ) -> dict[str, Any]:
+        payload = get_paper_spec(self.settings, task_id)
+        if payload is None or not repository.is_dir():
+            return {}
+        scan = await asyncio.to_thread(scan_repository, repository)
+        result = match_paper_spec(payload["spec"], scan)
+        spec = payload["spec"]
+        spec["requirements"] = result["requirements"]
+        update_paper_spec(self.settings, task_id, spec)
+        add_evidence(
+            self.settings,
+            run_id,
+            "CONSISTENCY_CHECK",
+            consistency_summary(result),
+        )
+        return result
 
     def _evaluate(self, state: GraphState) -> dict[str, Any]:
         task = get_task(self.settings, state["task_id"])

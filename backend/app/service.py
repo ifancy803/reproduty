@@ -563,3 +563,11 @@ def get_paper_spec(settings: Settings, task_id: str) -> dict[str, Any] | None:
     payload = dict(row)
     payload["spec"] = json_loads(payload.pop("spec_json"), {})
     return payload
+
+
+def update_paper_spec(settings: Settings, task_id: str, spec: dict[str, Any]) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            "UPDATE paper_specs SET spec_json = ?, generated_at = ? WHERE task_id = ?",
+            (json_dumps(spec), utc_now(), task_id),
+        )
