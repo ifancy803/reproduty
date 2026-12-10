@@ -12,9 +12,14 @@ foreach ($line in [IO.File]::ReadAllLines($envPath)) {
     Set-Item -Path "Env:$($matches[1].Trim())" -Value $matches[2].Trim()
 }
 
-$python = Join-Path $root ".venv-repro\Scripts\python.exe"
-if (-not (Test-Path -LiteralPath $python)) {
-    throw "缺少 Worker Python 环境：$python"
+$pythonCandidates = @(
+    (Join-Path $root ".venv\Scripts\python.exe"),
+    (Join-Path $root ".venv312\Scripts\python.exe"),
+    (Join-Path $root ".venv-repro\Scripts\python.exe")
+)
+$python = $pythonCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $python) {
+    throw "缺少 Worker Python 环境。请先运行：py -3.12 -m venv .venv; .\.venv\Scripts\python.exe -m pip install .\backend"
 }
 
 Set-Location $root
