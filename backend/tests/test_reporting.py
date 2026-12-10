@@ -70,3 +70,13 @@ def test_metric_name_is_regex_escaped():
     )
     assert result[0]["observed_value"] == 0.91
     assert result[0]["passed"] is True
+
+
+def test_extracts_metric_from_json_output():
+    result = extract_metrics(
+        'final summary: {"accuracy": 0.934, "loss": 0.21}',
+        {"accuracy": 0.93},
+        {"accuracy": 0.01},
+    )
+    assert result[0]["observed_value"] == 0.934
+    assert result[0]["passed"] is True

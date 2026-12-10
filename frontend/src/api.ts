@@ -1,4 +1,16 @@
-import type { AuthState, Fixture, OverviewData, TaskDetail, TaskSummary } from "./types";
+import type {
+  AuthState,
+  Fixture,
+  OverviewData,
+  LlmProfile,
+  LlmProfileInput,
+  LlmProfilesPayload,
+  LlmTestResult,
+  PaperAnalysis,
+  PaperAnalysisRequest,
+  TaskDetail,
+  TaskSummary,
+} from "./types";
 
 export class ApiError extends Error {
   status: number;
@@ -49,6 +61,27 @@ export const api = {
       auth_mode: "disabled" | "token" | "feishu";
     }>("/api/health"),
   fixtures: () => request<Fixture[]>("/api/fixtures"),
+  paper: (taskId: string) => request<PaperAnalysis>(`/api/tasks/${taskId}/paper`),
+  analyzePaper: (taskId: string, payload: PaperAnalysisRequest) =>
+    request<PaperAnalysis>(`/api/tasks/${taskId}/paper`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  llmProfiles: () => request<LlmProfilesPayload>("/api/admin/llm/profiles"),
+  createLlmProfile: (payload: LlmProfileInput) =>
+    request<LlmProfile>("/api/admin/llm/profiles", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateLlmProfile: (id: string, payload: LlmProfileInput) =>
+    request<LlmProfile>(`/api/admin/llm/profiles/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  activateLlmProfile: (id: string) =>
+    request<LlmProfile>(`/api/admin/llm/profiles/${id}/activate`, { method: "POST" }),
+  testLlmProfile: (id: string) =>
+    request<LlmTestResult>(`/api/admin/llm/profiles/${id}/test`, { method: "POST" }),
   overview: () => request<OverviewData>("/api/metrics/overview"),
   tasks: () => request<TaskSummary[]>("/api/tasks"),
   task: (id: string) => request<TaskDetail>(`/api/tasks/${id}`),

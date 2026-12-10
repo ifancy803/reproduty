@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from .config import Settings
+from .crypto import encrypt_secret, secret_hint
 from .db import connect, transaction
 from .fixtures import fixture_payload
 from .models import ActionNote, TaskCreate
@@ -26,8 +28,14 @@ def _run_id() -> str:
 
 def _row_to_task(row: Any) -> dict[str, Any]:
     task = dict(row)
-    for key in ("expected_metrics", "metric_tolerances", "setup_commands", "run_command"):
-        task[key] = json_loads(task.get(key), [] if key.endswith("commands") else {})
+    for key in (
+        "expected_metrics",
+        "metric_tolerances",
+        "setup_commands",
+        "run_command",
+        "smoke_command",
+    ):
+        task[key] = json_loads(task.get(key), [] if key.endswith("command") else {})
     return task
 
 
@@ -59,9 +67,9 @@ def create_task(settings: Settings, payload: TaskCreate) -> dict[str, Any]:
             INSERT INTO tasks (
                 id, title, fixture_key, repo_url, paper_url, commit_sha,
                 expected_metrics, metric_tolerances, setup_commands, run_command,
-                timeout_seconds, status, status_detail, created_by_open_id,
+                smoke_command, timeout_seconds, status, status_detail, created_by_open_id,
                 feishu_chat_id, feishu_message_id, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task_id,
@@ -74,6 +82,7 @@ def create_task(settings: Settings, payload: TaskCreate) -> dict[str, Any]:
                 json_dumps(data["metric_tolerances"]),
                 json_dumps(data["setup_commands"]),
                 json_dumps(data["run_command"]),
+                json_dumps(data["smoke_command"]),
                 data["timeout_seconds"],
                 TaskStatus.DRAFT.value,
                 "等待用户确认执行计划",
@@ -239,42 +248,98 @@ def get_task(settings: Settings, task_id: str) -> dict[str, Any]:
         return task
 
 
-def list_tasks(settings: Settings, limit: int = 100) -> list[dict[str, Any]]:
+def _task_visibility(
+    *,
+    chat_id: str | None = None,
+    created_by_open_id: str | None = None,
+) -> tuple[str, list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if chat_id:
+        clauses.append("feishu_chat_id = ?")
+        params.append(chat_id)
+    if created_by_open_id:
+        clauses.append("created_by_open_id = ?")
+        params.append(created_by_open_id)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where, params
+
+
+def list_tasks(
+    settings: Settings,
+    limit: int = 100,
+    *,
+    chat_id: str | None = None,
+    created_by_open_id: str | None = None,
+) -> list[dict[str, Any]]:
+    where, params = _task_visibility(
+        chat_id=chat_id,
+        created_by_open_id=created_by_open_id,
+    )
     with connect(settings.db_path) as connection:
         rows = connection.execute(
-            "SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)
+            f"SELECT * FROM tasks{where} ORDER BY created_at DESC LIMIT ?",
+            (*params, limit),
         ).fetchall()
         return [_row_to_task(row) for row in rows]
 
 
-def overview(settings: Settings) -> dict[str, Any]:
+def overview(
+    settings: Settings,
+    *,
+    chat_id: str | None = None,
+    created_by_open_id: str | None = None,
+) -> dict[str, Any]:
+    where, params = _task_visibility(
+        chat_id=chat_id,
+        created_by_open_id=created_by_open_id,
+    )
+    task_where = (
+        where.replace("feishu_chat_id", "t.feishu_chat_id").replace(
+            "created_by_open_id", "t.created_by_open_id"
+        )
+        if where
+        else ""
+    )
     with connect(settings.db_path) as connection:
         counts = {
             row["status"]: row["count"]
             for row in connection.execute(
-                "SELECT status, COUNT(*) AS count FROM tasks GROUP BY status"
+                f"SELECT status, COUNT(*) AS count FROM tasks{where} GROUP BY status",
+                params,
             ).fetchall()
         }
         total = sum(counts.values())
         failures = [
             dict(row)
             for row in connection.execute(
-                """
+                f"""
                 SELECT failure_category, COUNT(*) AS count
-                FROM runs
-                WHERE failure_category IS NOT NULL AND failure_category != ''
+                FROM runs r
+                JOIN tasks t ON t.id = r.task_id
+                WHERE r.failure_category IS NOT NULL AND r.failure_category != ''
+                {('AND ' + task_where.removeprefix(' WHERE ')) if task_where else ''}
                 GROUP BY failure_category
                 ORDER BY count DESC
-                """
+                """,
+                params,
             ).fetchall()
         ]
         avg = connection.execute(
-            "SELECT AVG(duration_seconds) AS value FROM runs WHERE duration_seconds IS NOT NULL"
+            f"""
+            SELECT AVG(r.duration_seconds) AS value
+            FROM runs r
+            JOIN tasks t ON t.id = r.task_id
+            WHERE r.duration_seconds IS NOT NULL
+            {('AND ' + task_where.removeprefix(' WHERE ')) if task_where else ''}
+            """,
+            params,
         ).fetchone()["value"]
         recent = [
             _row_to_task(row)
             for row in connection.execute(
-                "SELECT * FROM tasks ORDER BY created_at DESC LIMIT 6"
+                f"SELECT * FROM tasks{where} ORDER BY created_at DESC LIMIT 6",
+                params,
             ).fetchall()
         ]
         return {
@@ -444,6 +509,14 @@ def add_metric_observations(settings: Settings, run_id: str, observations: list[
         )
 
 
+def clear_metric_observations(settings: Settings, run_id: str) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            "DELETE FROM metric_observations WHERE run_id = ?",
+            (run_id,),
+        )
+
+
 def mark_feishu_processed(settings: Settings, message_id: str) -> bool:
     try:
         with transaction(settings.db_path) as connection:
@@ -454,3 +527,451 @@ def mark_feishu_processed(settings: Settings, message_id: str) -> bool:
         return True
     except Exception:
         return False
+
+
+def save_paper_spec(
+    settings: Settings,
+    task_id: str,
+    *,
+    paper_url: str,
+    paper_title: str,
+    source_kind: str,
+    source_text: str,
+    spec: dict[str, Any],
+    generated_by: str,
+) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO paper_specs(
+                task_id, paper_url, paper_title, source_kind, source_text,
+                spec_json, generated_by, generated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET
+                paper_url = excluded.paper_url,
+                paper_title = excluded.paper_title,
+                source_kind = excluded.source_kind,
+                source_text = excluded.source_text,
+                spec_json = excluded.spec_json,
+                generated_by = excluded.generated_by,
+                generated_at = excluded.generated_at
+            """,
+            (
+                task_id,
+                paper_url,
+                paper_title,
+                source_kind,
+                source_text,
+                json_dumps(spec),
+                generated_by,
+                utc_now(),
+            ),
+        )
+
+
+def get_paper_spec(settings: Settings, task_id: str) -> dict[str, Any] | None:
+    with connect(settings.db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM paper_specs WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    payload = dict(row)
+    payload["spec"] = json_loads(payload.pop("spec_json"), {})
+    return payload
+
+
+def update_paper_spec(settings: Settings, task_id: str, spec: dict[str, Any]) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            "UPDATE paper_specs SET spec_json = ?, generated_at = ? WHERE task_id = ?",
+            (json_dumps(spec), utc_now(), task_id),
+        )
+
+
+def _llm_profile_row_to_public(row: Any) -> dict[str, Any]:
+    data = dict(row)
+    data.pop("api_key_encrypted", None)
+    return data
+
+
+def list_llm_profiles(settings: Settings) -> list[dict[str, Any]]:
+    with connect(settings.db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM llm_profiles ORDER BY updated_at DESC"
+        ).fetchall()
+    return [_llm_profile_row_to_public(row) for row in rows]
+
+
+def get_llm_profile(settings: Settings, profile_id: str) -> dict[str, Any] | None:
+    with connect(settings.db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM llm_profiles WHERE id = ?",
+            (profile_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def create_llm_profile(
+    settings: Settings,
+    *,
+    name: str,
+    provider: str,
+    model: str,
+    base_url: str,
+    api_key: str,
+    temperature: float,
+    timeout_seconds: int,
+    enabled: bool,
+    actor_open_id: str | None,
+) -> dict[str, Any]:
+    profile_id = f"lp_{uuid.uuid4().hex[:16]}"
+    now = utc_now()
+    with transaction(settings.db_path) as connection:
+        first = connection.execute("SELECT COUNT(*) AS count FROM llm_profiles").fetchone()["count"] == 0
+        connection.execute(
+            """
+            INSERT INTO llm_profiles(
+                id, name, provider, model, base_url, api_key_encrypted, api_key_hint,
+                temperature, timeout_seconds, enabled, is_active,
+                updated_by_open_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                profile_id,
+                name,
+                provider,
+                model,
+                base_url.rstrip("/"),
+                encrypt_secret(settings, api_key),
+                secret_hint(api_key),
+                temperature,
+                timeout_seconds,
+                1 if enabled else 0,
+                1 if first and enabled else 0,
+                actor_open_id,
+                now,
+                now,
+            ),
+        )
+        connection.execute(
+            "INSERT INTO llm_audit(profile_id, action, actor_open_id, detail, created_at) "
+            "VALUES (?, 'create', ?, ?, ?)",
+            (profile_id, actor_open_id, f"创建模型配置 {name}", now),
+        )
+    profile = get_llm_profile(settings, profile_id)
+    assert profile is not None
+    return profile
+
+
+def update_llm_profile(
+    settings: Settings,
+    profile_id: str,
+    *,
+    name: str | None,
+    provider: str | None,
+    model: str | None,
+    base_url: str | None,
+    api_key: str | None,
+    temperature: float | None,
+    timeout_seconds: int | None,
+    enabled: bool | None,
+    actor_open_id: str | None,
+) -> dict[str, Any]:
+    with transaction(settings.db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM llm_profiles WHERE id = ?",
+            (profile_id,),
+        ).fetchone()
+        if row is None:
+            raise ServiceError("模型配置不存在")
+        connection.execute(
+            """
+            UPDATE llm_profiles SET
+                name = ?,
+                provider = ?,
+                model = ?,
+                base_url = ?,
+                api_key_encrypted = ?,
+                api_key_hint = ?,
+                temperature = ?,
+                timeout_seconds = ?,
+                enabled = ?,
+                is_active = ?,
+                updated_by_open_id = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                name or row["name"],
+                provider or row["provider"],
+                model or row["model"],
+                (base_url or row["base_url"]).rstrip("/"),
+                encrypt_secret(settings, api_key) if api_key else row["api_key_encrypted"],
+                secret_hint(api_key) if api_key else row["api_key_hint"],
+                row["temperature"] if temperature is None else temperature,
+                row["timeout_seconds"] if timeout_seconds is None else timeout_seconds,
+                row["enabled"] if enabled is None else (1 if enabled else 0),
+                row["is_active"] if enabled is not False else 0,
+                actor_open_id,
+                utc_now(),
+                profile_id,
+            ),
+        )
+        connection.execute(
+            "INSERT INTO llm_audit(profile_id, action, actor_open_id, detail, created_at) "
+            "VALUES (?, 'update', ?, ?, ?)",
+            (profile_id, actor_open_id, f"更新模型配置 {name or row['name']}", utc_now()),
+        )
+    profile = get_llm_profile(settings, profile_id)
+    assert profile is not None
+    return profile
+
+
+def set_active_llm_profile(
+    settings: Settings,
+    profile_id: str,
+    actor_open_id: str | None,
+) -> dict[str, Any]:
+    with transaction(settings.db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM llm_profiles WHERE id = ?",
+            (profile_id,),
+        ).fetchone()
+        if row is None:
+            raise ServiceError("模型配置不存在")
+        if not row["enabled"]:
+            raise ServiceError("已停用的模型配置不能设为活动")
+        connection.execute("UPDATE llm_profiles SET is_active = 0")
+        connection.execute(
+            "UPDATE llm_profiles SET is_active = 1, updated_at = ? WHERE id = ?",
+            (utc_now(), profile_id),
+        )
+        connection.execute(
+            "INSERT INTO llm_audit(profile_id, action, actor_open_id, detail, created_at) "
+            "VALUES (?, 'activate', ?, ?, ?)",
+            (profile_id, actor_open_id, f"启用模型 {row['name']}", utc_now()),
+        )
+    profile = get_llm_profile(settings, profile_id)
+    assert profile is not None
+    return profile
+
+
+def get_active_llm_profile(settings: Settings) -> dict[str, Any] | None:
+    with connect(settings.db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM llm_profiles WHERE is_active = 1 AND enabled = 1 LIMIT 1"
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def _draft_id() -> str:
+    return f"draft_{uuid.uuid4().hex[:16]}"
+
+
+def _draft_row(row: Any) -> dict[str, Any]:
+    draft = dict(row)
+    for key, default in (
+        ("expected_metrics", {}),
+        ("metric_tolerances", {}),
+        ("setup_commands", []),
+        ("run_command", []),
+        ("smoke_command", []),
+        ("missing_fields", []),
+        ("assumptions", []),
+        ("warnings", []),
+        ("evidence", {}),
+    ):
+        draft[key] = json_loads(draft.get(key), default)
+    return draft
+
+
+def expire_repro_drafts(settings: Settings, *, chat_id: str | None = None, sender_open_id: str | None = None) -> None:
+    clauses = ["status IN ('COLLECTING', 'READY')", "expires_at <= ?"]
+    params: list[Any] = [utc_now()]
+    if chat_id is not None:
+        clauses.append("chat_id = ?")
+        params.append(chat_id)
+    if sender_open_id is not None:
+        clauses.append("COALESCE(sender_open_id, '') = ?")
+        params.append(sender_open_id)
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            f"UPDATE repro_drafts SET status = 'EXPIRED', updated_at = ? WHERE {' AND '.join(clauses)}",
+            (utc_now(), *params),
+        )
+
+
+def get_active_repro_draft(
+    settings: Settings,
+    chat_id: str,
+    sender_open_id: str | None,
+) -> dict[str, Any] | None:
+    expire_repro_drafts(settings, chat_id=chat_id, sender_open_id=sender_open_id or "")
+    with connect(settings.db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT * FROM repro_drafts
+            WHERE chat_id = ? AND COALESCE(sender_open_id, '') = ?
+              AND status IN ('COLLECTING', 'READY')
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """,
+            (chat_id, sender_open_id or ""),
+        ).fetchone()
+    return _draft_row(row) if row else None
+
+
+def save_repro_draft(
+    settings: Settings,
+    *,
+    chat_id: str,
+    sender_open_id: str | None,
+    source_text: str,
+    plan: dict[str, Any],
+) -> dict[str, Any]:
+    now = utc_now()
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(hours=24)
+    ).isoformat(timespec="seconds")
+    active = get_active_repro_draft(settings, chat_id, sender_open_id)
+    values = (
+        str(plan.get("title") or "自然语言复现任务")[:120],
+        str(plan.get("repo_url") or ""),
+        plan.get("paper_url"),
+        plan.get("commit_sha"),
+        json_dumps(plan.get("expected_metrics") or {}),
+        json_dumps(plan.get("metric_tolerances") or {}),
+        json_dumps(plan.get("setup_commands") or []),
+        json_dumps(plan.get("run_command") or []),
+        json_dumps(plan.get("smoke_command") or []),
+        max(10, min(900, int(plan.get("timeout_seconds") or 900))),
+        json_dumps(plan.get("missing_fields") or []),
+        json_dumps(plan.get("assumptions") or []),
+        json_dumps(plan.get("warnings") or []),
+        json_dumps(plan.get("evidence") or {}),
+        str(plan.get("status") or "COLLECTING"),
+        source_text,
+    )
+    with transaction(settings.db_path) as connection:
+        if active is not None:
+            draft_id = active["id"]
+            connection.execute(
+                """
+                UPDATE repro_drafts SET
+                    title = ?, repo_url = ?, paper_url = ?, commit_sha = ?,
+                    expected_metrics = ?, metric_tolerances = ?,
+                    setup_commands = ?, run_command = ?, smoke_command = ?,
+                    timeout_seconds = ?, missing_fields = ?, assumptions = ?,
+                    warnings = ?, evidence = ?, status = ?, source_text = ?,
+                    updated_at = ?, expires_at = ?
+                WHERE id = ?
+                """,
+                (*values, now, expires_at, draft_id),
+            )
+        else:
+            draft_id = _draft_id()
+            connection.execute(
+                """
+                INSERT INTO repro_drafts(
+                    id, chat_id, sender_open_id, source_text, title, repo_url,
+                    paper_url, commit_sha, expected_metrics, metric_tolerances,
+                    setup_commands, run_command, smoke_command, timeout_seconds,
+                    missing_fields, assumptions, warnings, evidence, status,
+                    task_id, created_at, updated_at, expires_at
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?
+                )
+                """,
+                (
+                    draft_id,
+                    chat_id,
+                    sender_open_id,
+                    source_text,
+                    values[0],
+                    values[1],
+                    values[2],
+                    values[3],
+                    values[4],
+                    values[5],
+                    values[6],
+                    values[7],
+                    values[8],
+                    values[9],
+                    values[10],
+                    values[11],
+                    values[12],
+                    values[13],
+                    values[14],
+                    now,
+                    now,
+                    expires_at,
+                ),
+            )
+        row = connection.execute(
+            "SELECT * FROM repro_drafts WHERE id = ?",
+            (draft_id,),
+        ).fetchone()
+    return _draft_row(row)
+
+
+def mark_repro_draft_created(
+    settings: Settings,
+    draft_id: str,
+    task_id: str,
+) -> dict[str, Any]:
+    with transaction(settings.db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM repro_drafts WHERE id = ?",
+            (draft_id,),
+        ).fetchone()
+        if row is None:
+            raise ServiceError("任务草案不存在")
+        if row["status"] != "READY":
+            raise ServiceError("只有信息完整的草案才能确认")
+        connection.execute(
+            """
+            UPDATE repro_drafts
+            SET status = 'CREATED', task_id = ?, updated_at = ?
+            WHERE id = ? AND status = 'READY'
+            """,
+            (task_id, utc_now(), draft_id),
+        )
+        planner_mode = json_loads(row["evidence"], {}).get("planner_mode", "rules")
+        connection.execute(
+            """
+            INSERT INTO task_events(task_id, event_type, message, created_at)
+            VALUES (?, 'NATURAL_DRAFT_CONFIRMED', ?, ?)
+            """,
+            (
+                task_id,
+                f"自然语言草案 {draft_id} 已确认（规划方式：{planner_mode}）",
+                utc_now(),
+            ),
+        )
+        updated = connection.execute(
+            "SELECT * FROM repro_drafts WHERE id = ?",
+            (draft_id,),
+        ).fetchone()
+    return _draft_row(updated)
+
+
+def cancel_active_repro_draft(
+    settings: Settings,
+    chat_id: str,
+    sender_open_id: str | None,
+) -> dict[str, Any] | None:
+    draft = get_active_repro_draft(settings, chat_id, sender_open_id)
+    if draft is None:
+        return None
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            """
+            UPDATE repro_drafts SET status = 'CANCELLED', updated_at = ?
+            WHERE id = ? AND status IN ('COLLECTING', 'READY')
+            """,
+            (utc_now(), draft["id"]),
+        )
+    draft["status"] = "CANCELLED"
+    return draft

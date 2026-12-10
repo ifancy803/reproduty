@@ -2,6 +2,7 @@
 .env.production
 .venv/
 .venv312/
+.venv-repro/
 __pycache__/
 *.py[cod]
 .pytest_cache/

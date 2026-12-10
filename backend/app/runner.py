@@ -33,6 +33,7 @@ class CommandResult:
 class RunnerResult:
     workspace: Path
     command_results: list[CommandResult] = field(default_factory=list)
+    smoke_result: CommandResult | None = None
     environment_snapshot: dict[str, Any] = field(default_factory=dict)
     commit_sha: str | None = None
 
@@ -87,9 +88,30 @@ class LocalTrustedRunner:
             if command_result.exit_code != 0:
                 raise RunnerSetupError(command_result, result)
 
+        smoke_result = self._run_smoke(repo_dir, python_executable, task)
+        result.smoke_result = smoke_result
+        result.command_results.append(smoke_result)
+        if smoke_result.exit_code != 0:
+            raise RunnerSmokeError(smoke_result, result)
+
         run_result = self._execute(command, repo_dir, timeout=task["timeout_seconds"])
         result.command_results.append(run_result)
         return result
+
+    def _run_smoke(
+        self,
+        repo_dir: Path,
+        python_executable: str,
+        task: dict[str, Any],
+    ) -> CommandResult:
+        custom = task.get("smoke_command") or []
+        if custom:
+            command = self._replace_placeholders(list(custom), python_executable)
+            self._validate_command(command)
+        else:
+            command = [python_executable, "-m", "compileall", "-q", str(repo_dir)]
+        timeout = max(20, min(120, int(task.get("timeout_seconds", 60))))
+        return self._execute(command, repo_dir, timeout=timeout)
 
     def _workspace(self, task_id: str, run_id: str) -> Path:
         return self.settings.workspace_dir / task_id / run_id
@@ -168,7 +190,12 @@ class LocalTrustedRunner:
         }
         env["PYTHONUNBUFFERED"] = "1"
         started = time.monotonic()
-        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        popen_kwargs = {}
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            # 被测进程必须独占进程组：否则超时清理里的 killpg 会把服务进程一起杀掉
+            popen_kwargs["start_new_session"] = True
         process = subprocess.Popen(
             command,
             cwd=cwd,
@@ -178,7 +205,7 @@ class LocalTrustedRunner:
             text=True,
             encoding="utf-8",
             errors="replace",
-            creationflags=creationflags,
+            **popen_kwargs,
         )
         timed_out = False
         try:
@@ -216,5 +243,12 @@ class LocalTrustedRunner:
 class RunnerSetupError(RunnerError):
     def __init__(self, command_result: CommandResult, runner_result: RunnerResult):
         super().__init__("依赖安装命令执行失败")
+        self.command_result = command_result
+        self.runner_result = runner_result
+
+
+class RunnerSmokeError(RunnerError):
+    def __init__(self, command_result: CommandResult, runner_result: RunnerResult):
+        super().__init__("冒烟验证未通过")
         self.command_result = command_result
         self.runner_result = runner_result

@@ -30,7 +30,7 @@ export default function LoginPage({
       <section className="login-card-wrap">
         <div className="login-card">
           <span className="login-eyebrow">TEAM ACCESS</span>
-          <h2>科研复现值班号</h2>
+          <h2>科研复刻Agent</h2>
           <p>使用课题组所属的飞书账号登录。系统会验证租户身份并建立安全会话。</p>
           {error && <div className="notice error" role="alert">{error}</div>}
           {mode === "feishu" ? (

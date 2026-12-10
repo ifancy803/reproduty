@@ -1,0 +1,20 @@
+[Unit]
+Description=ReproDuty Feishu Event Sidecar
+After=network-online.target reproduty.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/reproduty
+EnvironmentFile=/opt/reproduty/.env.production
+Environment=REPRODUTY_PROJECT_ROOT=/opt/reproduty
+Environment=REPRODUTY_SIDECAR_DATA_DIR=/opt/reproduty/data
+Environment=REPRODUTY_SIDECAR_BACKEND_URL=http://127.0.0.1:8787
+Environment=REPRODUTY_LARK_CLI=/usr/local/bin/lark-cli
+ExecStart=/opt/reproduty/.venv/bin/python /opt/reproduty/scripts/feishu_sidecar.py
+Restart=always
+RestartSec=5
+User=root
+
+[Install]
+WantedBy=multi-user.target

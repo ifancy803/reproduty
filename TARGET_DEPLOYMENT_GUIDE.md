@@ -1,6 +1,6 @@
-# 科研复现值班号：目标 Linux 主机部署指南
+# 科研复刻Agent：目标 Linux 主机部署指南
 
-本指南用于把“科研复现值班号”部署到目标 Ubuntu 主机，并接入目标飞书组织。
+本指南用于把“科研复刻Agent”部署到目标 Ubuntu 主机，并接入目标飞书组织。
 
 目标环境信息来自现有终端：
 
@@ -179,7 +179,7 @@ http://目标机内网IP:8787/api/health
 1. 登录目标飞书组织：`沃德-纪易`。
 2. 打开飞书开放平台开发者后台。
 3. 创建“企业自建应用”。
-4. 应用名称填写：`科研复现值班号`。
+4. 应用名称填写：`科研复刻Agent`。
 5. 添加“机器人”能力。
 6. 添加“网页应用”能力。
 7. 记录 App ID 和 App Secret。
@@ -193,6 +193,15 @@ http://目标机内网IP:8787/api/health
    - `im.message.receive_v1`
    - `card.action.trigger`
 10. 在“安全设置”中登记网页应用主页和 OAuth 回调 URL。
+
+把课题组管理员“沃德”的飞书 Open ID 写入：
+
+```dotenv
+REPRODUTY_ADMIN_OPEN_IDS=ou_沃德的实际OpenID
+```
+
+普通成员只应看到自己在当前飞书会话创建的任务；管理员可以查看当前会话的
+全部任务。不要把所有成员的 Open ID 都加入管理员名单。
 
 回调 URL 必须是公网或组员可访问的内网 HTTPS：
 
@@ -217,6 +226,7 @@ export TARGET_FEISHU_APP_ID='cli_xxxxxxxxxxxxxxxx'
 export TARGET_FEISHU_APP_SECRET='xxxxxxxxxxxxxxxx'
 export TARGET_TENANT_KEY='xxxxxxxxxxxxxxxx'
 export TARGET_PUBLIC_BASE_URL='https://reproduty.example.edu.cn'
+export TARGET_ADMIN_OPEN_IDS='ou_沃德的实际OpenID'
 ```
 
 写入生产配置：
@@ -232,6 +242,7 @@ updates = {
     "FEISHU_APP_ID": os.environ["TARGET_FEISHU_APP_ID"],
     "FEISHU_APP_SECRET": os.environ["TARGET_FEISHU_APP_SECRET"],
     "FEISHU_ALLOWED_TENANT_KEYS": os.environ["TARGET_TENANT_KEY"],
+    "REPRODUTY_ADMIN_OPEN_IDS": os.environ["TARGET_ADMIN_OPEN_IDS"],
     "FEISHU_REDIRECT_URI": os.environ["TARGET_PUBLIC_BASE_URL"].rstrip("/")
         + "/api/auth/feishu/callback",
     "REPRODUTY_PUBLIC_BASE_URL": os.environ["TARGET_PUBLIC_BASE_URL"].rstrip("/"),

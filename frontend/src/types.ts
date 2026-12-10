@@ -76,6 +76,7 @@ export interface TaskDetail extends TaskSummary {
   status_detail?: string;
   timeout_seconds: number;
   run_command: string[];
+  smoke_command: string[];
   setup_commands: string[][];
   events: TaskEvent[];
   runs: Run[];
@@ -104,15 +105,118 @@ export interface Fixture {
   timeout_seconds: number;
 }
 
+export interface PaperDataset {
+  name: string;
+  role: string;
+  notes: string;
+  status: string;
+}
+
+export interface PaperRequirement {
+  id: string;
+  kind: string;
+  claim: string;
+  section: string;
+  status: string;
+  notes: string;
+}
+
+export interface PaperMetric {
+  name: string;
+  value: number | null;
+  tolerance: number | null;
+  notes: string;
+}
+
+export interface PaperAssumption {
+  text: string;
+  source: string;
+}
+
+export interface PaperSpec {
+  title: string;
+  summary: string;
+  objective: string;
+  datasets: PaperDataset[];
+  requirements: PaperRequirement[];
+  metrics: PaperMetric[];
+  assumptions: PaperAssumption[];
+  risks: string[];
+}
+
+export interface PaperAnalysis {
+  paper_title: string;
+  paper_url: string;
+  generated_by: "llm" | "fallback";
+  generated_at: string;
+  spec: PaperSpec;
+}
+
+export interface PaperAnalysisRequest {
+  paper_url?: string;
+  paper_text?: string;
+}
+
 export interface AuthUser {
   open_id: string;
   name: string;
   avatar_url: string;
   tenant_key: string;
+  role?: "admin" | "member";
 }
 
 export interface AuthState {
   authenticated: boolean;
   auth_mode: "disabled" | "token" | "feishu";
   user: AuthUser | null;
+}
+
+export interface LlmProfile {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+  base_url: string;
+  api_key_hint: string;
+  temperature: number;
+  timeout_seconds: number;
+  enabled: number;
+  is_active: number;
+  updated_by_open_id?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LlmActiveSummary {
+  source: "profile" | "environment" | "none";
+  profile_id?: string;
+  name: string;
+  provider?: string;
+  model: string;
+  base_url?: string;
+  api_key_hint?: string;
+}
+
+export interface LlmProfilesPayload {
+  profiles: LlmProfile[];
+  active_profile_id: string | null;
+  active: LlmActiveSummary;
+}
+
+export interface LlmProfileInput {
+  name?: string;
+  provider?: string;
+  model?: string;
+  base_url?: string;
+  api_key?: string;
+  temperature?: number;
+  timeout_seconds?: number;
+  enabled?: boolean;
+}
+
+export interface LlmTestResult {
+  ok: boolean;
+  mode: string;
+  latency_seconds: number;
+  reply: string;
 }
