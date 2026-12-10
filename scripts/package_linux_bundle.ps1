@@ -30,6 +30,7 @@ try {
         --exclude=.venv-repro `
         --exclude=.venv312 `
         --exclude=data `
+        --exclude=docs/acceptance/rendered `
         --exclude=frontend/node_modules `
         --exclude=backend/build `
         --exclude=backend/dist `
