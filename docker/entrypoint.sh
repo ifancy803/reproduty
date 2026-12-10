@@ -11,6 +11,11 @@ if [ -n "${FEISHU_APP_ID:-}" ] && [ -n "${FEISHU_APP_SECRET:-}" ]; then
   fi
 fi
 
+if [ "${REPRODUTY_FEISHU_SIDECAR_ENABLED:-true}" = "true" ] && [ -f /app/scripts/feishu_sidecar.py ]; then
+  export REPRODUTY_FEISHU_BRIDGE_ENABLED=false
+  /app/.venv/bin/python /app/scripts/feishu_sidecar.py &
+fi
+
 exec /app/.venv/bin/uvicorn app.main:app \
   --app-dir /app/backend \
   --host 0.0.0.0 \
