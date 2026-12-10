@@ -141,6 +141,30 @@ class FeishuInbound(BaseModel):
     sender_open_id: str | None = None
 
 
+class WorkerStageUpdate(BaseModel):
+    status: Literal["PREPARING", "RUNNING", "EVALUATING"]
+    message: str = Field(min_length=2, max_length=300)
+    detail: str | None = Field(default=None, max_length=1000)
+
+
+class WorkerEvidenceItem(BaseModel):
+    kind: str = Field(min_length=2, max_length=80)
+    content: str = Field(min_length=1, max_length=200_000)
+    locator: str | None = Field(default=None, max_length=500)
+
+
+class WorkerCompleteRequest(BaseModel):
+    output: str = Field(default="", max_length=500_000)
+    exit_code: int | None = None
+    timed_out: bool = False
+    duration_seconds: float | None = Field(default=None, ge=0)
+    environment_snapshot: dict[str, Any] = Field(default_factory=dict)
+    commit_sha: str | None = None
+    error_kind: str | None = Field(default=None, max_length=80)
+    error_message: str | None = Field(default=None, max_length=2000)
+    evidence: list[WorkerEvidenceItem] = Field(default_factory=list)
+
+
 class ApiMessage(BaseModel):
     message: str
     data: Any | None = None

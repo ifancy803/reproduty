@@ -248,6 +248,115 @@ def get_task(settings: Settings, task_id: str) -> dict[str, Any]:
         return task
 
 
+def get_run_context(settings: Settings, run_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    with connect(settings.db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT r.*, t.id AS task_id
+            FROM runs r
+            JOIN tasks t ON t.id = r.task_id
+            WHERE r.id = ?
+            """,
+            (run_id,),
+        ).fetchone()
+    if row is None:
+        raise ServiceError("运行记录不存在")
+    run = dict(row)
+    return get_task(settings, str(run["task_id"])), run
+
+
+def update_delegated_stage(
+    settings: Settings,
+    run_id: str,
+    status: TaskStatus,
+    message: str,
+    detail: str | None = None,
+) -> dict[str, Any]:
+    task, _ = get_run_context(settings, run_id)
+    if task["status"] == TaskStatus.CANCELLED.value:
+        return task
+    with transaction(settings.db_path) as connection:
+        _transition(connection, task["id"], status, message, detail)
+    return get_task(settings, task["id"])
+
+
+def complete_delegated_run(
+    settings: Settings,
+    run_id: str,
+    *,
+    target: TaskStatus,
+    exit_code: int | None,
+    duration_seconds: float | None,
+    failure_category: str | None,
+    diagnosis: dict[str, Any],
+    confidence: float,
+    environment_snapshot: dict[str, Any] | None,
+    evidence: list[dict[str, Any]],
+    observations: list[dict[str, Any]],
+    commit_sha: str | None,
+    output: str,
+) -> dict[str, Any]:
+    task, _ = get_run_context(settings, run_id)
+    if task["status"] == TaskStatus.CANCELLED.value:
+        return task
+    if task["status"] == TaskStatus.PREPARING.value:
+        task = update_delegated_stage(
+            settings,
+            run_id,
+            TaskStatus.RUNNING,
+            "部署端 Worker 已开始执行",
+            "等待部署端回传执行结果",
+        )
+    if task["status"] == TaskStatus.RUNNING.value:
+        task = update_delegated_stage(
+            settings,
+            run_id,
+            TaskStatus.EVALUATING,
+            "部署端执行结束，正在评估指标",
+            "正在解析部署端回传的日志与指标",
+        )
+    if commit_sha:
+        update_task_commit(settings, task["id"], commit_sha)
+    for item in evidence:
+        add_evidence(
+            settings,
+            run_id,
+            str(item["kind"]),
+            str(item["content"]),
+            item.get("locator"),
+        )
+    clear_metric_observations(settings, run_id)
+    add_metric_observations(settings, run_id, observations)
+    finish_run(
+        settings,
+        run_id,
+        state=target,
+        exit_code=exit_code,
+        duration_seconds=duration_seconds,
+        failure_category=failure_category,
+        diagnosis=diagnosis,
+        confidence=confidence,
+        environment_snapshot=environment_snapshot,
+    )
+    message = {
+        TaskStatus.SUCCEEDED: "部署端 Worker 完成复现，指标满足容差",
+        TaskStatus.FAILED: "部署端 Worker 完成执行，但指标未通过容差",
+        TaskStatus.NEEDS_HUMAN: "部署端 Worker 执行未完成，已转人工处理",
+    }.get(target, f"部署端 Worker 已结束，状态 {target.value}")
+    set_task_status(settings, task["id"], target, message)
+    add_task_event(
+        settings,
+        task["id"],
+        "REMOTE_WORKER_FINISHED",
+        f"部署端执行完成；输出长度 {len(output)} 字符",
+    )
+    final = get_task(settings, task["id"])
+    from .reporting import write_report
+
+    write_report(settings, final)
+    return final
+
+
 def _task_visibility(
     *,
     chat_id: str | None = None,

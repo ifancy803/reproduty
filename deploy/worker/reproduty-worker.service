@@ -1,0 +1,19 @@
+[Unit]
+Description=ReproDuty Deployment Worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/reproduty
+EnvironmentFile=/opt/reproduty/.env.worker
+Environment=REPRODUTY_PROJECT_ROOT=/opt/reproduty
+ExecStart=/opt/reproduty/.venv/bin/python /opt/reproduty/scripts/remote_worker.py
+Restart=always
+RestartSec=5
+User=reproduty
+Group=reproduty
+
+[Install]
+WantedBy=multi-user.target
+

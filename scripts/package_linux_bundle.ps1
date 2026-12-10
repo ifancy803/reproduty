@@ -25,10 +25,12 @@ try {
         --exclude=.git `
         --exclude=.env `
         --exclude=.env.production `
+        --exclude=.env.worker `
         --exclude=.venv `
         --exclude=.venv-repro `
         --exclude=.venv312 `
         --exclude=data `
+        --exclude=docs/acceptance/rendered `
         --exclude=frontend/node_modules `
         --exclude=backend/build `
         --exclude=backend/dist `
