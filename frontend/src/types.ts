@@ -104,6 +104,58 @@ export interface Fixture {
   timeout_seconds: number;
 }
 
+export interface PaperDataset {
+  name: string;
+  role: string;
+  notes: string;
+  status: string;
+}
+
+export interface PaperRequirement {
+  id: string;
+  kind: string;
+  claim: string;
+  section: string;
+  status: string;
+  notes: string;
+}
+
+export interface PaperMetric {
+  name: string;
+  value: number | null;
+  tolerance: number | null;
+  notes: string;
+}
+
+export interface PaperAssumption {
+  text: string;
+  source: string;
+}
+
+export interface PaperSpec {
+  title: string;
+  summary: string;
+  objective: string;
+  datasets: PaperDataset[];
+  requirements: PaperRequirement[];
+  metrics: PaperMetric[];
+  assumptions: PaperAssumption[];
+  risks: string[];
+}
+
+export interface PaperAnalysis {
+  paper_title: string;
+  paper_url: string;
+  generated_by: "llm" | "fallback";
+  generated_at: string;
+  spec: PaperSpec;
+}
+
+export interface PaperAnalysisRequest {
+  paper_url?: string;
+  paper_text?: string;
+}
+
 export interface AuthUser {
   open_id: string;
   name: string;

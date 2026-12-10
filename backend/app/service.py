@@ -510,3 +510,56 @@ def mark_feishu_processed(settings: Settings, message_id: str) -> bool:
         return True
     except Exception:
         return False
+
+
+def save_paper_spec(
+    settings: Settings,
+    task_id: str,
+    *,
+    paper_url: str,
+    paper_title: str,
+    source_kind: str,
+    source_text: str,
+    spec: dict[str, Any],
+    generated_by: str,
+) -> None:
+    with transaction(settings.db_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO paper_specs(
+                task_id, paper_url, paper_title, source_kind, source_text,
+                spec_json, generated_by, generated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET
+                paper_url = excluded.paper_url,
+                paper_title = excluded.paper_title,
+                source_kind = excluded.source_kind,
+                source_text = excluded.source_text,
+                spec_json = excluded.spec_json,
+                generated_by = excluded.generated_by,
+                generated_at = excluded.generated_at
+            """,
+            (
+                task_id,
+                paper_url,
+                paper_title,
+                source_kind,
+                source_text,
+                json_dumps(spec),
+                generated_by,
+                utc_now(),
+            ),
+        )
+
+
+def get_paper_spec(settings: Settings, task_id: str) -> dict[str, Any] | None:
+    with connect(settings.db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM paper_specs WHERE task_id = ?",
+            (task_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    payload = dict(row)
+    payload["spec"] = json_loads(payload.pop("spec_json"), {})
+    return payload

@@ -17,7 +17,8 @@ from .feishu import FeishuBridge, FeishuError, handle_feishu_message
 from .fixtures import FIXTURES
 from .graph import ReproGraph
 from .llm import get_llm
-from .models import ActionNote, FeishuInbound, TaskCreate
+from .models import ActionNote, FeishuInbound, PaperAnalysisRequest, TaskCreate
+from .paper import PaperError, PaperSource, build_paper_spec, fetch_paper, paper_spec_payload
 from .permissions import can_view_task, is_admin_open_id, role_for_open_id
 from .proactive import send_startup_guide_if_due
 from .reporting import render_report
@@ -28,9 +29,11 @@ from .service import (
     create_task,
     escalate_task,
     get_task,
+    get_paper_spec,
     list_tasks,
     overview,
     retry_task,
+    save_paper_spec,
 )
 from .state import TaskStatus
 from .utils import ensure_directories
@@ -220,6 +223,54 @@ def list_fixtures():
         }
         for key, value in FIXTURES.items()
     ]
+
+
+@app.get("/api/tasks/{task_id}/paper")
+def task_paper_spec(request: Request, task_id: str):
+    _require_task_access(request, task_id)
+    payload = get_paper_spec(settings, task_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="该任务尚未生成论文要求清单")
+    return payload
+
+
+@app.post("/api/tasks/{task_id}/paper")
+async def analyze_task_paper(request: Request, task_id: str, payload: PaperAnalysisRequest):
+    _require_task_access(request, task_id)
+    if payload.paper_text:
+        source = PaperSource(
+            text=payload.paper_text.strip(),
+            source_kind="text",
+            paper_url=payload.paper_url or "",
+            title="",
+        )
+    else:
+        try:
+            source = await fetch_paper(str(payload.paper_url))
+        except PaperError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not source.text.strip():
+        raise HTTPException(status_code=422, detail="未能从论文中提取到文本")
+    spec, generated_by = await build_paper_spec(settings, source)
+    stored = paper_spec_payload(
+        source.paper_url or str(payload.paper_url or ""),
+        source.source_kind,
+        source.text,
+        source.title or str(spec.get("title") or ""),
+        spec,
+        generated_by,
+    )
+    save_paper_spec(
+        settings,
+        task_id,
+        paper_url=stored["paper_url"],
+        paper_title=stored["paper_title"],
+        source_kind=stored["source_kind"],
+        source_text=stored["source_text"],
+        spec=stored["spec"],
+        generated_by=stored["generated_by"],
+    )
+    return stored
 
 
 @app.post("/api/tasks", status_code=201)

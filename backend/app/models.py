@@ -97,6 +97,17 @@ class ActionNote(BaseModel):
     assignee_open_id: str | None = None
 
 
+class PaperAnalysisRequest(BaseModel):
+    paper_url: str | None = None
+    paper_text: str | None = Field(default=None, max_length=200_000)
+
+    @model_validator(mode="after")
+    def validate_payload(self) -> "PaperAnalysisRequest":
+        if not (self.paper_url or self.paper_text):
+            raise ValueError("必须提供 paper_url 或 paper_text")
+        return self
+
+
 class FeishuInbound(BaseModel):
     text: str
     chat_id: str

@@ -97,6 +97,17 @@ CREATE TABLE IF NOT EXISTS notice_state (
     sent_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS paper_specs (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    paper_url TEXT NOT NULL,
+    paper_title TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    source_text TEXT NOT NULL,
+    spec_json TEXT NOT NULL,
+    generated_by TEXT NOT NULL,
+    generated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_status_updated
 ON tasks(status, updated_at);
 

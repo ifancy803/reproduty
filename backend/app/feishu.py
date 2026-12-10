@@ -15,8 +15,16 @@ from .config import Settings
 from .feishu_cards import ack_card_json, guide_card_json, tasks_card_json, task_card_json
 from .fixtures import FIXTURES
 from .models import FeishuInbound, TaskCreate
+from .paper import PaperError, build_paper_spec, fetch_paper, paper_spec_payload
 from .permissions import is_admin_open_id
-from .service import confirm_task, create_task, get_task, list_tasks, mark_feishu_processed
+from .service import (
+    confirm_task,
+    create_task,
+    get_task,
+    list_tasks,
+    mark_feishu_processed,
+    save_paper_spec,
+)
 
 if TYPE_CHECKING:
     from .graph import ReproGraph
@@ -36,7 +44,7 @@ REPRO_PATTERN = re.compile(r"^/repro\b", re.IGNORECASE)
 REPRO_USAGE = (
     "**用法**\n"
     "`/repro <仓库地址> metrics=名字:数值[,名字:数值] cmd=<启动命令> "
-    "[tol=名字:数值] [commit=<sha>] [timeout=秒]`\n\n"
+    "[tol=名字:数值] [commit=<sha>] [timeout=秒] [paper=<论文URL>]`\n\n"
     "**示例**\n"
     "`/repro https://github.com/octocat/Hello-World metrics=accuracy:0.95 "
     'cmd={python} -c "print(\'accuracy=0.95\')"`\n\n'
@@ -125,6 +133,10 @@ def parse_repro_command(text: str) -> tuple[dict[str, Any] | None, str | None]:
     if commit and not re.fullmatch(r"[0-9a-fA-F]{7,64}", commit):
         return None, "`commit=` 必须是一段十六进制 sha"
 
+    paper_url = grab("paper")
+    if paper_url and not re.match(r"^https?://\S+$", paper_url, re.IGNORECASE):
+        return None, "`paper=` 必须是 http(s) 论文地址"
+
     timeout_raw = timeout_override or grab("timeout")
     timeout = 120
     if timeout_raw:
@@ -143,6 +155,7 @@ def parse_repro_command(text: str) -> tuple[dict[str, Any] | None, str | None]:
             "metric_tolerances": tolerances,
             "run_command": command,
             "timeout_seconds": timeout,
+            "paper_url": paper_url,
         },
         None,
     )
@@ -160,6 +173,7 @@ async def _start_repro(
             title=spec["title"],
             repo_url=spec["repo_url"],
             commit_sha=spec["commit_sha"],
+            paper_url=spec.get("paper_url"),
             expected_metrics=spec["expected_metrics"],
             metric_tolerances=spec["metric_tolerances"],
             run_command=spec["run_command"],
@@ -173,11 +187,43 @@ async def _start_repro(
         await graph.initialize_task(task["id"])
     confirm_task(settings, task["id"])
     queued = get_task(settings, task["id"])
+    paper_note = ""
+    if spec.get("paper_url"):
+        try:
+            source = await fetch_paper(str(spec["paper_url"]))
+            paper_spec, generated_by = await build_paper_spec(settings, source)
+            stored = paper_spec_payload(
+                source.paper_url,
+                source.source_kind,
+                source.text,
+                source.title or str(paper_spec.get("title") or ""),
+                paper_spec,
+                generated_by,
+            )
+            save_paper_spec(
+                settings,
+                task["id"],
+                paper_url=stored["paper_url"],
+                paper_title=stored["paper_title"],
+                source_kind=stored["source_kind"],
+                source_text=stored["source_text"],
+                spec=stored["spec"],
+                generated_by=stored["generated_by"],
+            )
+            paper_note = f"论文要求清单已生成（{len(paper_spec.get('requirements', []))} 项要求）。"
+        except PaperError as exc:
+            paper_note = f"论文解析失败：{exc}"
     await LarkCli(settings.lark_cli).send_card(
         inbound.chat_id,
         ack_card_json(settings, queued),
         message_key("ack", task["id"]),
     )
+    if paper_note:
+        await LarkCli(settings.lark_cli).send_markdown(
+            inbound.chat_id,
+            paper_note,
+            message_key("paper", task["id"]),
+        )
 
 
 def message_key(prefix: str, value: str) -> str:

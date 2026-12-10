@@ -16,6 +16,8 @@ class LLMClient(Protocol):
 
     async def plan(self, task: dict[str, Any]) -> dict[str, Any]: ...
 
+    async def paper_spec(self, paper_text: str, title: str = "") -> dict[str, Any]: ...
+
     async def diagnose(
         self,
         *,
@@ -84,6 +86,18 @@ class RuleBasedDiagnostician:
                 "运行时间不超过限制",
             ],
             "mode": self.mode,
+        }
+
+    async def paper_spec(self, paper_text: str, title: str = "") -> dict[str, Any]:
+        return {
+            "title": title or "",
+            "summary": "",
+            "objective": "",
+            "datasets": [],
+            "requirements": [],
+            "metrics": [],
+            "assumptions": [],
+            "risks": [],
         }
 
     async def diagnose(
@@ -180,6 +194,32 @@ class DeepSeekDiagnostician:
             "run_command": task.get("run_command", []),
             "expected_metrics": task.get("expected_metrics", {}),
             "timeout_seconds": task["timeout_seconds"],
+        }
+        response = await self.model.ainvoke(
+            [
+                SystemMessage(content=system),
+                HumanMessage(content=json.dumps(data, ensure_ascii=False)),
+            ]
+        )
+        result = _extract_json(_response_text(response))
+        result["mode"] = self.mode
+        return result
+
+    async def paper_spec(self, paper_text: str, title: str = "") -> dict[str, Any]:
+        system = (
+            "你是科研论文复现分析器。根据论文文本输出 JSON 对象，字段必须是："
+            "title（字符串）、summary（字符串）、objective（字符串）、"
+            "datasets（数组，每项含 name/role/notes）、"
+            "requirements（数组，每项含 id/kind/claim/section/notes，"
+            "kind 只能取 METHOD、DATA、PROTOCOL、METRIC、REPRODUCIBILITY、CLAIM）、"
+            "metrics（数组，每项含 name/value/tolerance/notes）、"
+            "assumptions（数组，每项含 text/source）、risks（字符串数组）。"
+            "要求必须原子化、可逐项在代码中核对；不得编造论文没有的内容；"
+            "无法确认的数值用 null，并在 notes 中标注。"
+        )
+        data = {
+            "title": title,
+            "paper": _clip(paper_text),
         }
         response = await self.model.ainvoke(
             [

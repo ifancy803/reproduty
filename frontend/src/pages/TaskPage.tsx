@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   Clock3,
   Copy,
@@ -14,10 +15,10 @@ import {
   UserRoundCheck,
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
-import { api } from "../api";
+import { ApiError, api } from "../api";
 import StatusBadge from "../components/StatusBadge";
 import { formatDate, formatDuration, shortRepo, statusLabels } from "../format";
-import type { TaskDetail, TaskStatus } from "../types";
+import type { PaperAnalysis, TaskDetail, TaskStatus } from "../types";
 
 const activeStatuses = new Set<TaskStatus>([
   "QUEUED",
@@ -26,6 +27,13 @@ const activeStatuses = new Set<TaskStatus>([
   "EVALUATING",
 ]);
 
+const requirementStatusLabels: Record<string, string> = {
+  unverified: "未核验",
+  verified: "已核验",
+  mismatch: "不一致",
+  unclear: "待确认",
+};
+
 export default function TaskPage() {
   const { taskId = "" } = useParams();
   const [task, setTask] = useState<TaskDetail | null>(null);
@@ -33,12 +41,25 @@ export default function TaskPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [logKind, setLogKind] = useState("RUN_LOG");
+  const [paper, setPaper] = useState<PaperAnalysis | null>(null);
+  const [paperError, setPaperError] = useState("");
+  const [paperTextInput, setPaperTextInput] = useState("");
 
   const load = async () => {
     try {
       const detail = await api.task(taskId);
       setTask(detail);
       setError("");
+      api
+        .paper(taskId)
+        .then(setPaper)
+        .catch((reason) => {
+          if (reason instanceof ApiError && reason.status === 404) {
+            setPaper(null);
+          } else {
+            setPaperError(reason instanceof Error ? reason.message : "论文清单加载失败");
+          }
+        });
       if (detail.runs.length > 0 && ["SUCCEEDED", "FAILED", "NEEDS_HUMAN"].includes(detail.status)) {
         api.report(taskId).then(setReport).catch(() => setReport(""));
       }
@@ -60,6 +81,30 @@ export default function TaskPage() {
       setTask(await operation());
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "操作失败");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const analyzePaper = async () => {
+    if (!task) {
+      return;
+    }
+    setBusy("paper");
+    setPaperError("");
+    try {
+      const payload = paperTextInput.trim()
+        ? { paper_text: paperTextInput.trim() }
+        : task.paper_url
+          ? { paper_url: task.paper_url }
+          : null;
+      if (!payload) {
+        setPaperError("请提供论文地址或粘贴论文文本");
+        return;
+      }
+      setPaper(await api.analyzePaper(task.id, payload));
+    } catch (reason) {
+      setPaperError(reason instanceof Error ? reason.message : "论文解析失败");
     } finally {
       setBusy("");
     }
@@ -172,6 +217,124 @@ export default function TaskPage() {
           </p>
         </section>
       </div>
+
+      <section className="panel paper-panel">
+        <div className="panel-heading">
+          <div>
+            <span className="section-kicker">PAPER SPEC</span>
+            <h3>论文要求清单</h3>
+          </div>
+          <div className="paper-panel-actions">
+            {paper ? (
+              <span className={`inline-result ${paper.generated_by === "llm" ? "pass" : ""}`}>
+                {paper.generated_by === "llm" ? "大模型生成" : "规则回退"}
+              </span>
+            ) : (
+              <button
+                className="button secondary"
+                disabled={busy === "paper"}
+                onClick={() => void analyzePaper()}
+              >
+                {busy === "paper" ? <Loader2 className="spin" size={16} /> : <BookOpen size={16} />}
+                解析论文
+              </button>
+            )}
+          </div>
+        </div>
+
+        {paperError && <div className="notice error">{paperError}</div>}
+
+        {!paper && !task.paper_url && (
+          <label className="field-block">
+            论文文本
+            <textarea
+              rows={6}
+              placeholder="粘贴论文摘要或全文，将用于生成复现要求清单"
+              value={paperTextInput}
+              onChange={(event) => setPaperTextInput(event.target.value)}
+            />
+          </label>
+        )}
+
+        {paper && (
+          <div className="paper-spec">
+            <div className="paper-spec-summary">
+              <strong>{paper.paper_title}</strong>
+              <span>{paper.generated_at ? formatDate(paper.generated_at) : ""}</span>
+            </div>
+            <p className="muted">{paper.spec.objective}</p>
+
+            {paper.spec.datasets.length > 0 && (
+              <div className="paper-spec-group">
+                <span className="muted-label">数据集</span>
+                <ul>
+                  {paper.spec.datasets.map((item) => (
+                    <li key={item.name}>
+                      <strong>{item.name}</strong>
+                      <span>{item.notes || item.role}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="paper-spec-group">
+              <span className="muted-label">要求</span>
+              <div className="paper-requirements">
+                {paper.spec.requirements.map((item) => (
+                  <div className="paper-requirement" key={item.id}>
+                    <div>
+                      <code>{item.id}</code>
+                      <span className="requirement-kind">{item.kind}</span>
+                    </div>
+                    <p>{item.claim}</p>
+                    <small>
+                      {requirementStatusLabels[item.status] ?? item.status}
+                      {item.section ? ` · ${item.section}` : ""}
+                    </small>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {paper.spec.metrics.length > 0 && (
+              <div className="paper-spec-group">
+                <span className="muted-label">指标</span>
+                <div className="paper-metrics">
+                  {paper.spec.metrics.map((item) => (
+                    <span className="paper-metric-chip" key={item.name}>
+                      {item.name}
+                      {item.value != null ? ` = ${item.value}` : ""}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {paper.spec.assumptions.length > 0 && (
+              <div className="paper-spec-group">
+                <span className="muted-label">假设</span>
+                <ul>
+                  {paper.spec.assumptions.map((item, index) => (
+                    <li key={`${item.text.slice(0, 12)}-${index}`}>{item.text}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {paper.spec.risks.length > 0 && (
+              <div className="paper-spec-group">
+                <span className="muted-label">风险</span>
+                <ul>
+                  {paper.spec.risks.map((item, index) => (
+                    <li key={`${item.slice(0, 12)}-${index}`}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
 
       {latest && (
         <section className="panel run-panel">
