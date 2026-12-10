@@ -99,7 +99,8 @@ DeepSeek 配置。正式运行后，模型也可以由管理员在工作台动�
 
 注意：`reproduty.service` 会强制设置
 `REPRODUTY_FEISHU_BRIDGE_ENABLED=false`，避免后端和 sidecar 同时消费同一条
-飞书长连接事件。`reproduty-feishu.service` 负责唯一的事件消费。
+飞书长连接事件。`reproduty-feishu.service` 负责唯一的事件消费。sidecar 使用
+`REPRODUTY_ACCESS_TOKEN` 作为内部回推凭据；该值必须是长随机串，不能发给普通用户。
 
 ## 4. 执行安装
 
@@ -147,6 +148,16 @@ curl -fsS http://127.0.0.1:8787/api/health | python3 -m json.tool
 ```bash
 curl -fsS https://reproduty.101.37.12.137.nip.io/api/health | python3 -m json.tool
 ```
+
+也可以执行自动验收：
+
+```bash
+sudo chmod +x /opt/reproduty/deploy/ecs/verify.sh
+sudo /opt/reproduty/deploy/ecs/verify.sh
+```
+
+脚本会检查环境文件权限、必需变量、三个 systemd 服务、本机健康接口与公网
+HTTPS，并在输出中避免打印任何密钥。
 
 查看日志：
 
