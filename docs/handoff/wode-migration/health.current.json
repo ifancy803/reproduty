@@ -1,0 +1,20 @@
+{
+  "ok": true,
+  "app": "ReproDuty",
+  "llm_mode": "deepseek",
+  "worker_enabled": false,
+  "feishu_bridge_enabled": false,
+  "auth_mode": "feishu",
+  "llm_profile": {
+    "source": "environment",
+    "name": "DeepSeek（环境变量）",
+    "provider": "deepseek",
+    "model": "deepseek-chat",
+    "base_url": "https://api.deepseek.com",
+    "api_key_hint": "[redacted]"
+  },
+  "acceptance_docs": {
+    "enabled": true,
+    "folder_configured": true
+  }
+}
