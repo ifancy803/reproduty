@@ -428,7 +428,7 @@ DRAFT
 
 ### 9.1 已完成的连接
 
-- 自建应用 App ID：`cli_ab995216bcb89bf4`
+- 自建应用 App ID：`<target-tenant-app-id>`
 - 应用机器人身份：ready
 - 用户身份：ready
 - 飞书消息：已验证可发送
